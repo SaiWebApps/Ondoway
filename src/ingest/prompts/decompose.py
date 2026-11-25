@@ -87,6 +87,50 @@ _KEEP_JUDGMENTS = (
 #: in the `{source}` / `{problems}` slots elsewhere in the prompt.
 _ANSWER_SHAPE = '{"claims": [{"text": "...", "kind": "...", "span": "..."}]}'
 
+#: What P1 never writes a claim for (owner rulings D1/D2/D3, 2026-11-23; measured in
+#: Docs/ingestion/2026-11-23-extractor-tightening-scope.md). Shared verbatim with the P3
+#: omission check (prompts/judge.py) so it never asks P1 for what P1 was told to skip.
+_NOT_TOUR_MATERIAL = (
+    "Write NO claim for visitor logistics — prices, admission, hours, opening days, "
+    "tickets, booking, queues, payment, phone numbers, websites, event schedules or how "
+    "to get there by subway, bus or taxi. Write NO claim for a shop, restaurant, bar, "
+    "café, club or hotel described only by what it sells or serves, its prices, its "
+    "ambience, its quality or its popularity; when the passage gives such a venue a "
+    "history, an architecture or a story — when it opened, who founded it, what it "
+    "replaced or how it changed its street — write claims for that and nothing else "
+    "about it. What a dish, a food or a custom is and where it comes from is the culture "
+    "of the place, and is tour material even when the passage mentions it while "
+    "describing a restaurant or shop. This rule about venues covers commercial "
+    "businesses only — never a square, park, street, church, museum or monument."
+)
+
+#: What a tour can say at the place. Public-space life and a place's meaning are
+#: named explicitly: the first offline draft without them lost the buskers of Union
+#: Square and "every New Yorker's backyard".
+_TOUR_MATERIAL = (
+    "Write claims only for what a narrated walking tour could tell a visitor at the "
+    "place: its history, the people and events tied to it, its architecture and what "
+    "can be seen there, what it has meant and what it means to the city, the life of "
+    "its public spaces (who gathers in a square, park or street and what they do "
+    "there), and where things are around the visitor (what they face, where an "
+    "entrance is, what stands beside it). Always keep a date, a number or a scale the "
+    "passage gives for a place's history. "
+    f"{_NOT_TOUR_MATERIAL}"
+)
+
+#: Shared with the P3 omission check, so a bare contents list is never an omission.
+_NO_INVENTORY = (
+    "Never reduce a place to a list of what it holds, shows or sells; write a contents "
+    "claim only when the passage presents the contents as remarkable, and then say "
+    "what makes them so."
+)
+
+_STORY_OVER_INVENTORY = (
+    "Prefer the story behind a fact to an inventory of it: when the passage says who "
+    "made something, why, when, what it replaced or what happened there, put that in "
+    f"the claim. {_NO_INVENTORY}"
+)
+
 #: Every extraction rule, shared verbatim by the first ask and the re-ask.
 #: Slice 10 job A: the re-ask carried only the one-fact paragraph, and the
 #: one omission re-ask regenerated the unit with none of these rules — 424
@@ -103,6 +147,8 @@ _RULES = (
     f"speaker. {_SPAN_SENTENCE}\n\n"
     f"{_NO_BOOK_CLAIMS} — no page numbers, no walk directions, no "
     '"the guide recommends".\n\n'
+    f"{_TOUR_MATERIAL}\n\n"
+    f"{_STORY_OVER_INVENTORY}\n\n"
     f"{_KIND_SENTENCE}"
 )
 

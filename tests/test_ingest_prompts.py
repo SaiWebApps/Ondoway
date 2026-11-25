@@ -801,3 +801,40 @@ def test_a_restate_keeps_the_passages_own_words():
     )
     # The judge's rule is unchanged from 2026-09-13.
     assert "A synonym or a restatement" not in prompts.render_judge_claim("c", "s", "p")
+
+
+def test_p1_writes_claims_only_for_tour_material():
+    """Extractor tightening (Docs/ingestion/2026-11-23-extractor-tightening-scope.md):
+    on the Moon pilot 35% of P1's claims were guidebook listings and visitor
+    logistics no tour can narrate (owner rulings D1/D2). P1 now writes claims
+    only for tour material — keeping the life of public spaces, a venue's dated
+    story and food culture (D3) — and prefers a fact's story to an inventory.
+    Every P1 ask carries the rule: the first ask, the re-ask and the omission
+    supplement, because a re-ask without it brought listings straight back."""
+    asks = (
+        prompts.DECOMPOSE_PROMPT,
+        prompts.render_redo("P.", ["x"]),
+        prompts.render_supplement("P.", ["A claim."], ["A fact."]),
+    )
+    for rendered in asks:
+        assert "Write claims only for what a narrated walking tour" in rendered
+        assert "the life of its public spaces" in rendered
+        assert "Always keep a date, a number or a scale" in rendered
+        assert "Write NO claim for visitor logistics" in rendered
+        assert "covers commercial businesses only" in rendered
+        assert "when it opened, who founded it, what it replaced" in rendered
+        assert "What a dish, a food or a custom is" in rendered
+        assert "Prefer the story behind a fact to an inventory of it" in rendered
+
+
+def test_the_omission_check_ignores_what_p1_was_told_to_leave_out():
+    """P3's omission check re-asks P1 for every fact no claim carries. If it
+    did not share P1's tour-material rule it would report each skipped listing
+    and price as omitted and ask for it again — undoing the tightening at extra
+    cost. It quotes the same sentences, verbatim, from one constant."""
+    from src.ingest.prompts.decompose import _NO_INVENTORY, _NOT_TOUR_MATERIAL
+
+    assert _NOT_TOUR_MATERIAL in prompts.OMISSIONS_PROMPT
+    assert _NO_INVENTORY in prompts.OMISSIONS_PROMPT
+    assert _NOT_TOUR_MATERIAL in prompts.DECOMPOSE_PROMPT
+    assert "addresses" in prompts.OMISSIONS_PROMPT

@@ -102,7 +102,7 @@ LINT_PATHS := src/ tests/ scripts/dev_env.py scripts/ensure_dev_data.py \
 	scripts/tour_batch_candidate.py scripts/score_saved_tours.py \
 	scripts/score_gold_text.py scripts/human_reference_tours.py \
 	scripts/ingest_calibrate.py scripts/claim_conflicts.py scripts/ingest_job.py \
-	scripts/ingest_batch.py scripts/ingest_rejudge.py scripts/ingest_p1probe.py scripts/ingest_same_probe.py scripts/ingest_lift_report.py scripts/ingest_address_report.py scripts/ingest_merge_replay.py scripts/ingest_validate.py scripts/ingest_corpus_compare.py \
+	scripts/ingest_batch.py scripts/ingest_rejudge.py scripts/ingest_p1probe.py scripts/ingest_same_probe.py scripts/ingest_lift_report.py scripts/ingest_address_report.py scripts/ingest_merge_replay.py scripts/ingest_validate.py scripts/ingest_corpus_compare.py scripts/ingest_offline.py \
 	scripts/tour_golden_diff.py scripts/b8_dedup_report.py scripts/poi_visit_duration.py \
 	scripts/poi_opening_hours.py scripts/poi_place_category.py \
 	scripts/poi_body_places.py scripts/poi_place_judgements.py \
@@ -326,6 +326,12 @@ test-file: ## Run one test file safely. Usage: make test-file FILE=tests/test_x.
 		$(TEST_EXEC) uv run pytest "$(FILE)" -o addopts= -v; \
 	fi
 
+test-unit: ## Run ONE offline test file — pure Python, no DB, no Valhalla. Usage: make test-unit FILE=tests/test_x.py
+	@test -n "$(FILE)" || { echo "ERROR: FILE is required." >&2; exit 2; }
+	@$(PREFLIGHT) --label test-unit $(PRE_PY)
+	@find tests src -name __pycache__ -exec rm -rf {} + 2>/dev/null || true
+	$(TEST_EXEC) uv run pytest "$(FILE)" -o addopts= -v
+
 test-live: ## Run every live-provider test with a fresh full Render environment.
 	@$(PREFLIGHT) --label test-live $(PRE_PYTEST) render-key
 	@$(MAKE) --no-print-directory render-auth-status
@@ -409,6 +415,16 @@ ingest-job-summary: ## Re-print a finished ingest job's summary from its directo
 	@test -n "$(DATA_ROOT)" || { echo "ERROR: DATA_ROOT (the job's data root) is required." >&2; exit 2; }
 	@$(PREFLIGHT) --label ingest-job-summary $(PRE_PY)
 	@$(LOCAL_EXEC) uv run python scripts/ingest_job.py --city $(CITY) --data-root "$(DATA_ROOT)" --summary-of $(JOB)
+
+ingest-offline-render: ## Write the P1 extractor prompt for one chunk to a file ($0, no credentials, no model). TEMPLATE= a candidate prompt with {source}; absent = production. Usage: make ingest-offline-render BOOK_DIR=Books/new_york/<book> CHUNK=<stem> OUT=<file> [TEMPLATE=<file>]
+	@test -n "$(BOOK_DIR)" -a -n "$(CHUNK)" -a -n "$(OUT)" || { echo "ERROR: BOOK_DIR, CHUNK and OUT are required." >&2; exit 2; }
+	@$(PREFLIGHT) --label ingest-offline-render $(PRE_PY)
+	@$(LOCAL_EXEC) uv run python -m scripts.ingest_offline render --book-dir "$(BOOK_DIR)" --chunk "$(CHUNK)" --out "$(OUT)" $(if $(TEMPLATE),--template "$(TEMPLATE)")
+
+ingest-offline-score: ## Grade a P1 answer file with the pipeline's own parse + span/leak/self-contained gates ($0, no credentials). Usage: make ingest-offline-score BOOK_DIR=Books/new_york/<book> CHUNK=<stem> ANSWER=<file> OUT=<file>
+	@test -n "$(BOOK_DIR)" -a -n "$(CHUNK)" -a -n "$(ANSWER)" -a -n "$(OUT)" || { echo "ERROR: BOOK_DIR, CHUNK, ANSWER and OUT are required." >&2; exit 2; }
+	@$(PREFLIGHT) --label ingest-offline-score $(PRE_PY)
+	@$(LOCAL_EXEC) uv run python -m scripts.ingest_offline score --book-dir "$(BOOK_DIR)" --chunk "$(CHUNK)" --answer "$(ANSWER)" --out "$(OUT)"
 
 ingest-batch: ## Recover a finished Batch API round ($0): per-request stop reason, tokens, priced cost, parsed claim count (ARGS=--text-tokens splits text from thinking); or per-phase usage for a whole job. Usage: make ingest-batch BATCH=msgbatch_... | JOB_LOG=data-ingest/<city>/jobs/<id>.jsonl
 	@test -n "$(BATCH)$(JOB_LOG)" || { echo "ERROR: BATCH (a msgbatch_... id) or JOB_LOG (a job JSONL) is required." >&2; exit 2; }

@@ -25,6 +25,8 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 
+from src.ingest.prompts.decompose import _NO_INVENTORY, _NOT_TOUR_MATERIAL
+
 _ENTAILED_RULE = (
     "Read the passage as a whole: the cited span is where the claim comes "
     "from, and the sentences around it are part of the evidence. A claim "
@@ -152,10 +154,11 @@ OMISSIONS_PROMPT = (
     "states only one fact.\n\n"
     "List every fact the passage states about the place — a name, a date, "
     "a number, something that happened there, something that is true of "
-    "it — that NO claim below carries. Ignore practicalities (opening "
-    "hours, prices, phone numbers, addresses, transport), the book's own "
-    "directions and recommendations, and anything a claim already states "
-    "in other words. For each omitted fact, copy the span of the passage "
+    "it — that NO claim below carries. Ignore street addresses, the book's "
+    "own directions and recommendations, anything a claim already states in "
+    "other words, and everything the claims were told to leave out. They "
+    f"were told: {_NOT_TOUR_MATERIAL} {_NO_INVENTORY} "
+    "For each omitted fact, copy the span of the passage "
     "that states it exactly, word for word.\n\n"
     "Then list, by its id, every claim below that states more than one fact — "
     "two things about one subject (\"X is A and B\", \"X, which did A, is B\"), "
