@@ -3,7 +3,7 @@
 Status: v3 LOCKED and ported (owner, 2026-11-24) — `src/ingest/prompts/decompose.py`
 (`_TOUR_MATERIAL`, `_NOT_TOUR_MATERIAL`, `_STORY_OVER_INVENTORY`) + the P3 omission check
 (`prompts/judge.py` quotes the same constants). Production render is byte-identical to the
-offline v3 prompt on all 4 chunks. Paid P1–P3 confirmation still owed. Branch: `corpus-workbench` (owner ruling
+offline v3 prompt on all 4 chunks. Paid P1–P3 confirmation RUN 2026-11-24 (results below): waste 30.7% → 6.8%, cost −36%, recall 95.6% raw; C1 and C3 not met. **ACCEPTED by owner 2026-11-25 as is** — no further P1 iteration. Still owed before push/merge: full `make test`. Later: re-port to `onboard-content`'s copy of src/ingest if that branch is kept. Branch: `corpus-workbench` (owner ruling
 2026-11-23; `src/ingest` does not exist on `main`). Base: `6c4bfdb` (PR #22 merged).
 
 ## Problem — measured, not estimated
@@ -172,3 +172,42 @@ reached what it can resolve; the paid P1–P3 run on the real model is the next 
   architecture or a story** (Katz's stays; Anthropologie goes).
 - **D3 Food culture: keep** what a dish/food/custom is and where it comes from, even when
   the passage mentions it inside restaurant copy (2026-11-23).
+
+## Paid P1–P3 confirmation (2026-11-24, $14.31 actual)
+Same 4 chunks, `--stop-after P3`, real pipeline models. Before = `6c4bfdb` (old prompt, run from a
+throwaway worktree, since removed); after = `c898a91` (this change: P1 rules AND the P3 omission
+check, so the numbers measure both). Kept = claims P3 judged entailed. Labeled by Sonnet with the
+rubric updated to D2/D3 (food culture, dated venue history, public-space life = tour); both sides
+labeled with the same rubric. Outputs in gitignored `data-ingest/offline/paid/`.
+
+| | before | after |
+|---|---|---|
+| kept claims | 737 | 474 |
+| tour claims | 442 | 395 |
+| listing / practicality | 168 / 58 | 23 / 9 |
+| **waste (C1, claims)** | **30.7%** | **6.8%** |
+| stories (beats) | 211 | 156 |
+| waste stories (practicalities type, or majority listing/practicality claims) | 73 (34.6%) | 13 (8.3%) |
+| practicalities beats | 40 | 5 |
+| catalog claims (C3) | 87 | 52 (−40%) |
+| **cost, 4 chunks (C4)** | **$8.74** | **$5.57 (−36%)** |
+| P3 refused at attempt 1 / dropped | 44 / 18 (of 737) | 28 / 12 (of 474) |
+
+Per chunk, after-waste: Moon chunk-01 12.4%, Moon chunk-04 7.5%, LP 7.9%, NatGeo 0.7%.
+
+**C2 recall: 372 / 389 = 95.6%** of before tour claims (catalog excluded) are carried by an after
+claim, by per-chunk Sonnet matchers. Caveats: (1) no second before run, so run-to-run variance
+(offline floor ≈2%) is inside the losses; (2) an audit of 24 sampled matches found 1 false match
+(Nighthawks/Flatiron), so the true figure is likely a point or two lower. Lost, by name (17):
+- Real losses against the rulings: Oyster Stout brewed with oysters (D3 food culture), Opening
+  Ceremony selling since 2002 (D2 dated venue history), Lower East Side draws young creatives to
+  its shops and restaurants ×2 (public-space life), Statue of Liberty crown's 354 steps, Little
+  Italy as a centre for new arrivals, Einstein's Ellis Island record (Swiss, Berlin), Union Square
+  as a "Noah's Ark" of New York, Flatiron towering over its district.
+- Thin or logistics-like: Lower Manhattan densely packed and diverse; the statue holds a torch;
+  WTC visit is moving; Bleecker "ahead of the style curve"; Chinatown food cheap and exotic; Hester
+  Street Fair draws crowds; Union Square crowds overwhelming; Christmas market in late November.
+
+Verdict against the criteria: C4 met; C5 not worse (refusal rate 6.0% → 5.9%, no leak drops);
+C2 at the bar but not proven above it; **C1 not met** (6.8% vs ≤ 5%; Moon chunk-01 carries most
+of it); **C3 not met** (−40% vs halved; blind A/B not run). **Owner decision 2026-11-25: accepted as is.** The D2/D3 misses above are known and not being chased.
