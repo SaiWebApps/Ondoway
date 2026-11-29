@@ -22,7 +22,11 @@
           {
             "source_id": "lonely-planet-new-york-city",
             "chunk": "chunk-07-upper-east-side",
-            "span": "Indulge in a freshly drawn macchiato and a pastry at cafes like Sant\nAmbroeus and Irving Farm Roasters.",
+            "byte_span": [
+              2350,
+              2453
+            ],
+            "sha256": "ec25dc57f4f169ad2ebd04bca7cc8cea72b4723926e8dc406409445f0b783199",
             "as_of": 2022,
             "rights_basis": "owned_copy",
             "stated_value": null,
@@ -38,7 +42,7 @@
         "verdict": {
           "judge_model": "claude-haiku-4-5-20251001",
           "entailed": true,
-          "bound_to": "b546be4c65746fb9fc3ca196988c91e6e8bc978d29b6ba89a73b9f90a2644e76"
+          "bound_to": "7d30353fa85bdf6c9c6e742c805f34e02cb42db268055993f55b95e332f18015"
         }
       },
       {
@@ -50,7 +54,11 @@
           {
             "source_id": "lonely-planet-new-york-city",
             "chunk": "chunk-07-upper-east-side",
-            "span": "Assemble your own charcuterie at old-time deli\nSchaller & Weber.",
+            "byte_span": [
+              2476,
+              2540
+            ],
+            "sha256": "a8c437819c4781fcdbe11ce4cabaca5b0c1d306eac93674b44b53817d70a610b",
             "as_of": 2022,
             "rights_basis": "owned_copy",
             "stated_value": null,
@@ -66,7 +74,7 @@
         "verdict": {
           "judge_model": "claude-haiku-4-5-20251001",
           "entailed": true,
-          "bound_to": "408bbb01e993e716945dffabf95be988bee24b3d6b9e25b58b9b3c6b5dade9d1"
+          "bound_to": "2597d54d7e4cd25a0c9e9c54547ef45fe36dfb3540efc2202192d5f4a20958de"
         }
       }
     ],
@@ -125,7 +133,11 @@
           {
             "source_id": "lonely-planet-new-york-city",
             "chunk": "chunk-07-upper-east-side",
-            "span": "Enter\nCentral Park just south of the 79th St Tranverse and join the hordes\npicnicking or lying about Cedar Hill",
+            "byte_span": [
+              1212,
+              1323
+            ],
+            "sha256": "259ff83c11a47f5907c88ed471a7b670f709bbebf98bb6d2dc0eaaa075ba2a0e",
             "as_of": 2022,
             "rights_basis": "owned_copy",
             "stated_value": null,
@@ -141,7 +153,7 @@
         "verdict": {
           "judge_model": "claude-haiku-4-5-20251001",
           "entailed": true,
-          "bound_to": "8af346f7ba659fcf288a5bf6880146a61781d4a7b801b57c0a168169481abd2b"
+          "bound_to": "2c8aba7e8ca4a01db8932f8864c72112944903bcf3ed168844940d8ac5a3f360"
         }
       },
       {
@@ -153,7 +165,11 @@
           {
             "source_id": "lonely-planet-new-york-city",
             "chunk": "chunk-07-upper-east-side",
-            "span": "the sculpture of Alice in Wonderland – a great\nphoto op for kids to clamber over",
+            "byte_span": [
+              1393,
+              1475
+            ],
+            "sha256": "e098ecedc7c207a3690198a68fc813f88a83d6fa821cebc933da77b3f94a9a6e",
             "as_of": 2022,
             "rights_basis": "owned_copy",
             "stated_value": null,
@@ -169,7 +185,7 @@
         "verdict": {
           "judge_model": "claude-haiku-4-5-20251001",
           "entailed": true,
-          "bound_to": "55b1f08a32abb887ac3cac7c069b315ef98bcb2224cce2a1a067c2b7eecc672e"
+          "bound_to": "dedf9381c203f3a81f187196d39fda606636e52850afe6ae11d39e0828f10f2a"
         }
       }
     ],
