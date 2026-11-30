@@ -898,3 +898,23 @@ def test_a_job_stopped_by_its_ceiling_resumes_and_commits(tmp_path, monkeypatch,
     out = capsys.readouterr().out
     assert rc == 0, out
     assert "summary: status=committed" in out
+
+
+def test_ingest_job_gives_a_sync_call_time_for_a_full_length_p2_answer():
+    """Big Onion chunk-01 (50 KB, 2026-11-30): P2's re-ask ran past the shared 300 s
+    sync timeout on all four tries and ended the job. `make ingest-job` must set
+    ONDOWAY_BATCH_REVIEW_TIMEOUT_S to at least the time a P2_MAX_TOKENS answer takes
+    at 50 output tokens a second, a 2x margin on the ~103/s measured on that chunk's
+    first P2 ask (12,274 output tokens in 119 s).
+    [undo: drop ONDOWAY_BATCH_REVIEW_TIMEOUT_S from the ingest-job recipe → RED]"""
+    import re
+
+    from src.ingest import group
+
+    makefile = (Path(__file__).resolve().parent.parent / "Makefile").read_text()
+    recipe = makefile.split("\ningest-job:", 1)[1].split("\n\n", 1)[0]
+    found = re.search(r"ONDOWAY_BATCH_REVIEW_TIMEOUT_S=\$\((\w+)\)", recipe)
+    assert found, "ingest-job does not set ONDOWAY_BATCH_REVIEW_TIMEOUT_S"
+    default = re.search(rf"^{found.group(1)}\s*\?=\s*(\d+)\s*$", makefile, re.M)
+    assert default, f"{found.group(1)} has no ?= default"
+    assert int(default.group(1)) >= group.P2_MAX_TOKENS / 50

@@ -402,11 +402,17 @@ ingest-same-probe: ## Ask the claim judge (Haiku, one batch round, LIVE, spends)
 	@$(PREFLIGHT) --label ingest-same-probe $(PRE_PY) render-key
 	@$(RENDER_LOCAL_EXEC) env INGEST_PROVIDER=anthropic uv run python scripts/ingest_same_probe.py $(ARGS)
 
+# Seconds one sync call (P2 group, P4 narrate) may take: a full P2_MAX_TOKENS answer at
+# 50 tokens/s, a 2x margin on the ~103/s measured (12,274 out / 119 s, Big Onion chunk-01
+# P2 first ask). The shared 300 s ended that chunk's P2 re-ask on all four tries (2026-11-30).
+INGEST_SYNC_TIMEOUT_S ?= 1500
+
 ingest-job: ## ONE headless ingest job on the LIVE client into the gitignored data-ingest/ root (spends). Usage: make ingest-job CITY=new_york CHUNK_DIR=Books/new_york/lonely-planet-new-york-city ARGS="--chunk chunk-07-upper-east-side --as-of 2023 [--yes]". Prints the estimate and stops unless --yes.
 	@test -n "$(CITY)" || { echo "ERROR: CITY is required." >&2; exit 2; }
 	@test -n "$(CHUNK_DIR)" || { echo "ERROR: CHUNK_DIR is required (a Books/<city>/<book> dir with a manifest.json)." >&2; exit 2; }
 	@$(PREFLIGHT) --label ingest-job $(PRE_PY) render-key
 	@$(RENDER_LOCAL_EXEC) env INGEST_PROVIDER=anthropic INGEST_DATA_ROOT=data-ingest \
+		ONDOWAY_BATCH_REVIEW_TIMEOUT_S=$(INGEST_SYNC_TIMEOUT_S) \
 		uv run python scripts/ingest_job.py --city $(CITY) --chunk-dir $(CHUNK_DIR) $(ARGS)
 
 ingest-job-summary: ## Re-print a finished ingest job's summary from its directory, story fates included ($0, read-only, no credentials). Usage: make ingest-job-summary CITY=new_york JOB=<job_id> DATA_ROOT=data-ingest/sandboxes/<sb>
