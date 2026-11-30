@@ -86,6 +86,18 @@ def test_a_claim_that_only_says_where_the_place_stands_is_told_apart_from_a_stor
         assert not gates.address_only_claim(text), text
 
 
+def test_a_location_between_two_cross_streets_is_still_address_only():
+    """The Moon re-run's real claims (2026-11-30): "between 42nd and 43rd streets" ends on
+    the plural, which the street-word list lacked, so all three passed as story and their
+    addresses could be narrated. [undo: drop "streets" from _ADDRESS_WORD_TEXT → RED]"""
+    for text in (
+        "The Chrysler Building stands at 405 Lexington Avenue between 42nd and 43rd streets.",
+        "Radio City Music Hall stands at 1260 6th Avenue between 50th and 51st streets.",
+        "St. Patrick's Cathedral stands on 5th Avenue between 50th and 51st streets.",
+    ):
+        assert gates.address_only_claim(text), text
+
+
 def test_a_sentence_is_flagged_only_for_an_address_an_address_only_claim_gives():
     claims = [ADDRESS_ONLY[0], STORY_CLAIMS[0]]
     told = [

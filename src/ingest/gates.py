@@ -406,7 +406,7 @@ def street_addresses(text: str) -> list[str]:
 _LOCATED_AT_RE = re.compile(r"\b(?:stands|is located|is|sits|lies)\s+(?:at|on)\s+(?=\d)", re.I)
 _ADDRESS_OF_RE = re.compile(r"^\s*the address (?:given )?(?:of|for)\b.*?\bis\s+(?=\d)", re.I)
 _ADDRESS_WORD_TEXT = (
-    "at on the corner of between and e w east west north south st sts ave aves street "
+    "at on the corner of between and e w east west north south st sts ave aves street streets "
     "avenue avenues road rd place pl square lane boulevard blvd"
 )
 _ADDRESS_WORDS: frozenset[str] = frozenset(_ADDRESS_WORD_TEXT.split())
