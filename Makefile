@@ -189,7 +189,8 @@ check_db = @echo " $(LOCAL_DBS) " | grep -q " $(DB) " || \
 	onboard-city flutter-ipa testflight render-status setup-audio \
 	aura-resume-proof flutter-test clean \
 	_track-pure _track-db _track-db-live _track-devgraph _track-surfaces \
-	_track-tour-quality _test-golden _test-grade _test-invariants _test-cloud
+	_track-tour-quality _test-golden _test-grade _test-invariants _test-cloud \
+	ingest-job ingest-job-summary
 
 # ════════════════════════════════════════════════════════════════════════════
 #  QUICKSTART
@@ -554,6 +555,30 @@ tour-batch-review-live: ## Execute an approved semantic-review plan with fresh R
 		$(if $(REVIEW_ROOT),--review-root "$(REVIEW_ROOT)",) \
 		$(if $(CALIBRATION_REUSE_ROOT),--calibration-reuse-root "$(CALIBRATION_REUSE_ROOT)",) \
 		$(if $(ARCHIVAL_ROOT),--archival-root "$(ARCHIVAL_ROOT)",)
+
+# ════════════════════════════════════════════════════════════════════════════
+#  BOOK ENGINE
+# ════════════════════════════════════════════════════════════════════════════
+##@ BOOK ENGINE
+
+# Seconds one sync call (P2 group, P4 narrate) may take: a full P2 answer at
+# 50 output tokens a second, half the rate a long chapter's first P2 answer runs at.
+INGEST_SYNC_TIMEOUT_S ?= 1500
+
+ingest-job: ## ONE book-engine job on the LIVE client into the gitignored data-ingest/ root (spends). Usage: make ingest-job CITY=new_york CHUNK_DIR=Books/new_york/lonely-planet-new-york-city ARGS="--chunk chunk-07-upper-east-side --as-of 2023 [--yes]". Prints the estimate and stops unless --yes.
+	@test -n "$(CITY)" || { echo "ERROR: CITY is required." >&2; exit 2; }
+	@test -n "$(CHUNK_DIR)" || { echo "ERROR: CHUNK_DIR is required (a Books/<city>/<book> dir with a manifest.json)." >&2; exit 2; }
+	@$(PREFLIGHT) --label ingest-job $(PRE_PY) render-key
+	@$(RENDER_LOCAL_EXEC) env INGEST_PROVIDER=anthropic INGEST_DATA_ROOT=data-ingest \
+		ONDOWAY_BATCH_REVIEW_TIMEOUT_S=$(INGEST_SYNC_TIMEOUT_S) \
+		uv run python scripts/ingest_job.py --city $(CITY) --chunk-dir $(CHUNK_DIR) $(ARGS)
+
+ingest-job-summary: ## Re-print a finished book-engine job's summary from its directory, story fates included ($0, read-only, no credentials). Usage: make ingest-job-summary CITY=new_york JOB=<job_id> DATA_ROOT=data-ingest
+	@test -n "$(CITY)" || { echo "ERROR: CITY is required." >&2; exit 2; }
+	@test -n "$(JOB)" || { echo "ERROR: JOB (a book-engine job id) is required." >&2; exit 2; }
+	@test -n "$(DATA_ROOT)" || { echo "ERROR: DATA_ROOT (the job's data root) is required." >&2; exit 2; }
+	@$(PREFLIGHT) --label ingest-job-summary $(PRE_PY)
+	@$(LOCAL_EXEC) uv run python scripts/ingest_job.py --city $(CITY) --data-root "$(DATA_ROOT)" --summary-of $(JOB)
 
 # ════════════════════════════════════════════════════════════════════════════
 #  DATABASE

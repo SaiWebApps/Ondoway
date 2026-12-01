@@ -119,3 +119,255 @@ def test_load_batch_submission_rejects_wrong_schema(tmp_path) -> None:
 
     with pytest.raises(ValueError, match="schema_version"):
         load_batch_submission(path)
+
+
+
+
+def test_poll_batch_reports_every_poll_to_the_caller() -> None:
+    """A batch can poll for an hour in silence, so a healthy run and a hung
+    one look alike from outside. `on_poll` is called on every poll — the
+    in-progress ones and the final
+    'ended' one — with the batch object and the seconds elapsed, so the
+    caller can print a heartbeat. Absent, nothing changes."""
+    import types
+
+    from src.tour import batch_transport as bt
+
+    statuses = iter(["in_progress", "in_progress", "ended"])
+    retrieved: list[str] = []
+
+    class _Batches:
+        def retrieve(self, batch_id):
+            retrieved.append(batch_id)
+            return types.SimpleNamespace(id=batch_id, processing_status=next(statuses))
+
+    client = types.SimpleNamespace(messages=types.SimpleNamespace(batches=_Batches()))
+    polls: list[tuple[str, float]] = []
+
+    batch = bt.poll_batch(
+        "msgbatch_x",
+        client=client,
+        poll_interval_s=0,
+        on_poll=lambda b, elapsed: polls.append((b.processing_status, elapsed)),
+    )
+
+    assert batch.processing_status == "ended"
+    assert retrieved == ["msgbatch_x"] * 3
+    assert [status for status, _e in polls] == ["in_progress", "in_progress", "ended"]
+    assert all(elapsed >= 0 for _s, elapsed in polls)
+    assert polls[0][1] <= polls[1][1] <= polls[2][1]
+
+
+def test_a_failing_poll_callback_never_stops_the_poll(capsys) -> None:
+    """A progress callback may write to a file, and an error there must not
+    abort a batch that is already submitted and billed: a raising `on_poll`
+    is reported on one line and the poll
+    goes on to return the ended batch exactly as if no callback existed."""
+    import types
+
+    from src.tour import batch_transport as bt
+
+    statuses = iter(["in_progress", "ended"])
+
+    class _Batches:
+        def retrieve(self, batch_id):
+            return types.SimpleNamespace(id=batch_id, processing_status=next(statuses))
+
+    client = types.SimpleNamespace(messages=types.SimpleNamespace(batches=_Batches()))
+    calls: list[str] = []
+
+    def failing(batch, _elapsed):
+        calls.append(batch.processing_status)
+        raise OSError("disk full")
+
+    batch = bt.poll_batch("msgbatch_x", client=client, poll_interval_s=0, on_poll=failing)
+
+    assert batch.processing_status == "ended"
+    assert calls == ["in_progress", "ended"]
+    out = capsys.readouterr().out
+    assert "on_poll" in out and "disk full" in out
+
+
+def _api_errors():
+    """Real SDK exception instances, one per class the poll must tell apart."""
+    import anthropic
+    import httpx
+
+    request = httpx.Request("GET", "https://api.anthropic.com/v1/messages/batches/msgbatch_x")
+
+    def status(cls, code):
+        return cls("status", response=httpx.Response(code, request=request), body=None)
+
+    return {
+        "connection": anthropic.APIConnectionError(request=request),
+        "timeout": anthropic.APITimeoutError(request=request),
+        "server": status(anthropic.InternalServerError, 500),
+        "rate_limit": status(anthropic.RateLimitError, 429),
+        "auth": status(anthropic.AuthenticationError, 401),
+    }
+
+
+def test_transient_status_check_errors_are_tolerated_up_to_a_limit_when_asked(capsys) -> None:
+    """Over a long wait, one status check that fails past the SDK's own
+    retries must not end a paid batch. A caller may ask `poll_batch` to ride out up to N CONSECUTIVE
+    transient failures (connection, timeout, 5xx, 429): each is reported to
+    `on_poll_error(exc, consecutive)` and the poll goes on; a successful check
+    resets the count; one past N raises it; a non-transient error (auth)
+    raises at once; and the default (0) leaves every caller as it was."""
+    import types
+
+    from src.tour import batch_transport as bt
+
+    errors = _api_errors()
+
+    def client_answering(*script):
+        answers = iter(script)
+
+        class _Batches:
+            def retrieve(self, batch_id):
+                answer = next(answers)
+                if isinstance(answer, Exception):
+                    raise answer
+                return types.SimpleNamespace(id=batch_id, processing_status=answer)
+
+        return types.SimpleNamespace(messages=types.SimpleNamespace(batches=_Batches()))
+
+    seen: list[tuple[str, int]] = []
+    client = client_answering(
+        errors["connection"], errors["timeout"], "in_progress",
+        errors["server"], errors["rate_limit"], "ended",
+    )
+    batch = bt.poll_batch(
+        "msgbatch_x", client=client, poll_interval_s=0, max_consecutive_retrieve_errors=2,
+        on_poll_error=lambda exc, n: seen.append((type(exc).__name__, n)),
+    )
+    assert batch.processing_status == "ended"
+    assert seen == [
+        ("APIConnectionError", 1), ("APITimeoutError", 2),
+        ("InternalServerError", 1), ("RateLimitError", 2),
+    ]
+
+    client = client_answering(errors["server"], errors["server"], errors["server"], "ended")
+    with pytest.raises(type(errors["server"])):
+        bt.poll_batch(
+            "msgbatch_x", client=client, poll_interval_s=0, max_consecutive_retrieve_errors=2
+        )
+
+    client = client_answering(errors["auth"], "ended")
+    with pytest.raises(type(errors["auth"])):
+        bt.poll_batch(
+            "msgbatch_x", client=client, poll_interval_s=0, max_consecutive_retrieve_errors=5
+        )
+
+    client = client_answering(errors["connection"], "ended")
+    with pytest.raises(type(errors["connection"])):
+        bt.poll_batch("msgbatch_x", client=client, poll_interval_s=0)
+
+
+def test_error_retries_back_off_when_asked_and_a_good_check_restores_the_pace() -> None:
+    """Errors tolerated at the ordinary poll pace cover only a minute or so
+    of a fast-failing outage (DNS, refused connection, an instant 503).
+    With `retrieve_error_backoff_s` the wait after the nth consecutive error
+    is backoff * 2**(n-1), so the same budget spans a real outage; after a
+    good check the next wait is the ordinary `poll_interval_s` again and the
+    backoff starts over. Unset, errors wait `poll_interval_s` as before."""
+    import types
+
+    from src.tour import batch_transport as bt
+
+    error = _api_errors()["connection"]
+
+    def run(script, **kwargs):
+        clock = types.SimpleNamespace(now=0.0, slept=[])
+        answers = iter(script)
+
+        class _Batches:
+            def retrieve(self, batch_id):
+                answer = next(answers)
+                if isinstance(answer, Exception):
+                    raise answer
+                return types.SimpleNamespace(id=batch_id, processing_status=answer)
+
+        def sleep(seconds):
+            clock.slept.append(seconds)
+            clock.now += seconds
+
+        original = bt.time
+        bt.time = types.SimpleNamespace(monotonic=lambda: clock.now, sleep=sleep)
+        try:
+            bt.poll_batch(
+                "msgbatch_x",
+                client=types.SimpleNamespace(messages=types.SimpleNamespace(batches=_Batches())),
+                poll_interval_s=10, max_poll_s=86_400, **kwargs,
+            )
+        finally:
+            bt.time = original
+        return clock.slept
+
+    assert run(
+        [error, error, error, "in_progress", error, "ended"],
+        max_consecutive_retrieve_errors=6, retrieve_error_backoff_s=30,
+    ) == [30, 60, 120, 10, 30]
+    assert run(
+        [error, error, "ended"], max_consecutive_retrieve_errors=6
+    ) == [10, 10]
+
+
+def test_a_not_found_just_after_submission_is_tolerated_inside_the_grace_window() -> None:
+    """The Batch API can answer not-found for a batch created a moment ago.
+    With `not_found_grace_s`, a 404 that early counts as a tolerated error
+    (same budget, backoff and report as a transient one); after the window a
+    404 means the batch is really gone and raises; the default raises at once."""
+    import types
+
+    import anthropic
+    import httpx
+
+    from src.tour import batch_transport as bt
+
+    request = httpx.Request("GET", "https://api.anthropic.com/v1/messages/batches/msgbatch_x")
+    not_found = anthropic.NotFoundError(
+        "Message Batch not found", response=httpx.Response(404, request=request), body=None
+    )
+
+    def poll(script, **kwargs):
+        clock = types.SimpleNamespace(now=0.0)
+        answers = iter(script)
+
+        class _Batches:
+            def retrieve(self, batch_id):
+                answer = next(answers)
+                if isinstance(answer, Exception):
+                    raise answer
+                return types.SimpleNamespace(id=batch_id, processing_status=answer)
+
+        original = bt.time
+        bt.time = types.SimpleNamespace(
+            monotonic=lambda: clock.now,
+            sleep=lambda seconds: setattr(clock, "now", clock.now + seconds),
+        )
+        try:
+            return bt.poll_batch(
+                "msgbatch_x",
+                client=types.SimpleNamespace(messages=types.SimpleNamespace(batches=_Batches())),
+                poll_interval_s=10, max_poll_s=86_400, **kwargs,
+            )
+        finally:
+            bt.time = original
+
+    seen: list[tuple[str, int]] = []
+    batch = poll(
+        [not_found, "ended"], max_consecutive_retrieve_errors=6, retrieve_error_backoff_s=30,
+        not_found_grace_s=120, on_poll_error=lambda exc, n: seen.append((type(exc).__name__, n)),
+    )
+    assert batch.processing_status == "ended"
+    assert seen == [("NotFoundError", 1)]
+
+    with pytest.raises(anthropic.NotFoundError):
+        poll(
+            ["in_progress"] * 13 + [not_found, "ended"],
+            max_consecutive_retrieve_errors=6, not_found_grace_s=120,
+        )
+
+    with pytest.raises(anthropic.NotFoundError):
+        poll([not_found, "ended"], max_consecutive_retrieve_errors=6)

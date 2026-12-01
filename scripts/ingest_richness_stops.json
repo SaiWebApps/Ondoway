@@ -1,0 +1,246 @@
+[
+ {
+  "stop": "moon-01",
+  "book": "moon",
+  "unit_key": "moon-nyc-walks-chunk-02-walk2-nolita-soho-westvillage-highline",
+  "place": "105 Mercer Street",
+  "windows": [
+   [
+    6917,
+    8377
+   ]
+  ]
+ },
+ {
+  "stop": "moon-02",
+  "book": "moon",
+  "unit_key": "moon-nyc-walks-chunk-01-walk1-dumbo-wallst-chinatown-les",
+  "place": "Columbus Park",
+  "windows": [
+   [
+    883,
+    2194
+   ],
+   [
+    19716,
+    21001
+   ]
+  ]
+ },
+ {
+  "stop": "moon-03",
+  "book": "moon",
+  "unit_key": "moon-nyc-walks-chunk-01-walk1-dumbo-wallst-chinatown-les",
+  "place": "St. Paul's Chapel",
+  "windows": [
+   [
+    7723,
+    9732
+   ]
+  ]
+ },
+ {
+  "stop": "moon-04",
+  "book": "moon",
+  "unit_key": "moon-nyc-walks-chunk-01-walk1-dumbo-wallst-chinatown-les",
+  "place": "Municipal Building",
+  "windows": [
+   [
+    8731,
+    10647
+   ]
+  ]
+ },
+ {
+  "stop": "moon-05",
+  "book": "moon",
+  "unit_key": "moon-nyc-walks-chunk-05-walk5-upper-west-side-harlem",
+  "place": "Dakota Building",
+  "windows": [
+   [
+    5854,
+    7568
+   ]
+  ]
+ },
+ {
+  "stop": "moon-06",
+  "book": "moon",
+  "unit_key": "moon-nyc-walks-chunk-05-walk5-upper-west-side-harlem",
+  "place": "Columbia University",
+  "windows": [
+   [
+    11299,
+    13025
+   ]
+  ]
+ },
+ {
+  "stop": "moon-07",
+  "book": "moon",
+  "unit_key": "moon-nyc-walks-chunk-05-walk5-upper-west-side-harlem",
+  "place": "Studio Museum in Harlem",
+  "windows": [
+   [
+    12427,
+    14118
+   ]
+  ]
+ },
+ {
+  "stop": "moon-08",
+  "book": "moon",
+  "unit_key": "moon-nyc-walks-chunk-01-walk1-dumbo-wallst-chinatown-les",
+  "place": "National Museum of the American Indian",
+  "windows": [
+   [
+    6002,
+    7684
+   ]
+  ]
+ },
+ {
+  "stop": "moon-09",
+  "book": "moon",
+  "unit_key": "moon-nyc-walks-chunk-05-walk5-upper-west-side-harlem",
+  "place": "Upper West Side",
+  "windows": [
+   [
+    0,
+    1682
+   ]
+  ]
+ },
+ {
+  "stop": "moon-10",
+  "book": "moon",
+  "unit_key": "moon-nyc-walks-chunk-01-walk1-dumbo-wallst-chinatown-les",
+  "place": "Lower East Side",
+  "windows": [
+   [
+    1173,
+    2938
+   ]
+  ]
+ },
+ {
+  "stop": "bigonion-01",
+  "book": "bigonion",
+  "unit_key": "big-onion-ten-historic-tours-chunk-01-wall-street",
+  "place": "Bowling Green Park",
+  "windows": [
+   [
+    3229,
+    4972
+   ]
+  ]
+ },
+ {
+  "stop": "bigonion-02",
+  "book": "bigonion",
+  "unit_key": "big-onion-ten-historic-tours-chunk-01-wall-street",
+  "place": "National Museum of the American Indian",
+  "windows": [
+   [
+    4187,
+    6069
+   ]
+  ]
+ },
+ {
+  "stop": "bigonion-03",
+  "book": "bigonion",
+  "unit_key": "big-onion-ten-historic-tours-chunk-01-wall-street",
+  "place": "Goldman Sachs Building",
+  "windows": [
+   [
+    10286,
+    11751
+   ]
+  ]
+ },
+ {
+  "stop": "bigonion-04",
+  "book": "bigonion",
+  "unit_key": "big-onion-ten-historic-tours-chunk-01-wall-street",
+  "place": "Fraunces Tavern",
+  "windows": [
+   [
+    11007,
+    12938
+   ]
+  ]
+ },
+ {
+  "stop": "bigonion-05",
+  "book": "bigonion",
+  "unit_key": "big-onion-ten-historic-tours-chunk-01-wall-street",
+  "place": "Hanover Square",
+  "windows": [
+   [
+    14100,
+    15571
+   ]
+  ]
+ },
+ {
+  "stop": "bigonion-06",
+  "book": "bigonion",
+  "unit_key": "big-onion-ten-historic-tours-chunk-01-wall-street",
+  "place": "Wall Street",
+  "windows": [
+   [
+    18494,
+    20051
+   ]
+  ]
+ },
+ {
+  "stop": "bigonion-07",
+  "book": "bigonion",
+  "unit_key": "big-onion-ten-historic-tours-chunk-01-wall-street",
+  "place": "40 Wall Street",
+  "windows": [
+   [
+    22484,
+    24435
+   ]
+  ]
+ },
+ {
+  "stop": "bigonion-08",
+  "book": "bigonion",
+  "unit_key": "big-onion-ten-historic-tours-chunk-01-wall-street",
+  "place": "Federal Reserve Bank of New York",
+  "windows": [
+   [
+    26477,
+    27967
+   ]
+  ]
+ },
+ {
+  "stop": "bigonion-09",
+  "book": "bigonion",
+  "unit_key": "big-onion-ten-historic-tours-chunk-01-wall-street",
+  "place": "Federal Hall",
+  "windows": [
+   [
+    28466,
+    31429
+   ]
+  ]
+ },
+ {
+  "stop": "bigonion-10",
+  "book": "bigonion",
+  "unit_key": "big-onion-ten-historic-tours-chunk-01-wall-street",
+  "place": "New York Stock Exchange",
+  "windows": [
+   [
+    31768,
+    33738
+   ]
+  ]
+ }
+]

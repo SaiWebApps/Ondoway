@@ -384,3 +384,7 @@ data/*/.*
 /judges/build/
 /judges/.gradle/
 /judges/.env.local
+
+# Book-engine job output: phase files (they quote book text), job logs and
+# trial story files. Paid-model output, regenerable; never committed.
+data-ingest/
