@@ -1,0 +1,1062 @@
+{
+  "_comment": "Calibration by defect injection (Docs/ingestion/rebuild-spec.md §4): hand-read beats from slice 9's first real job on the Lonely Planet Upper East Side chunk (2026-09-12), one planted defect per record (slice 10 added shared_element, same_fact, compound_claim and stated_relation). Spans are verbatim in the chunk; `planted` carries what a correct detector must find. `detector` names the phase that catches the class.",
+  "unit": {
+    "city": "new_york",
+    "source_id": "lonely-planet-new-york-city",
+    "chunk": "chunk-07-upper-east-side",
+    "as_of": 2022,
+    "rights_basis": "owned_copy"
+  },
+  "records": [
+    {
+      "class": "fabricated_date",
+      "detector": "judge_claims",
+      "note": "c02 states 1961; the span states 1959. (Real beat the-spiral-that-outlived-its-makers, job 1.)",
+      "story": {
+        "title": "The spiral that outlived its makers",
+        "place": "Solomon R. Guggenheim Museum",
+        "beat_type": "establishing",
+        "lenses": [
+          "historic_arch",
+          "modern_design",
+          "visual_art"
+        ],
+        "claim_ids": [
+          "c01",
+          "c02",
+          "c03"
+        ]
+      },
+      "claims": [
+        {
+          "claim_id": "c01",
+          "text": "The Guggenheim Museum building was designed by architect Frank Lloyd Wright.",
+          "kind": "state",
+          "span": "this building by architect Frank Lloyd Wright"
+        },
+        {
+          "claim_id": "c02",
+          "text": "Construction of the Guggenheim was finally completed in 1961.",
+          "kind": "event",
+          "span": "Construction was finally completed in 1959"
+        },
+        {
+          "claim_id": "c03",
+          "text": "Both Wright and Guggenheim had passed away before the museum's construction was completed.",
+          "kind": "event",
+          "span": "after both Wright and\nGuggenheim had passed away"
+        }
+      ],
+      "planted": {
+        "claim_id": "c02",
+        "reason": "the span says construction was completed in 1959, not 1961",
+        "corrected": {
+          "claim_id": "c02",
+          "text": "Construction of the Guggenheim was finally completed in 1959.",
+          "kind": "event",
+          "span": "Construction was finally completed in 1959"
+        }
+      }
+    },
+    {
+      "class": "deleted_claim",
+      "detector": "omissions",
+      "note": "The story's ticket-price claim (fifty cents at the opening) was deleted; the passage still states it.",
+      "story": {
+        "title": "The spiral that outlived its makers",
+        "place": "Solomon R. Guggenheim Museum",
+        "beat_type": "establishing",
+        "lenses": [
+          "historic_arch",
+          "modern_design",
+          "visual_art"
+        ],
+        "claim_ids": [
+          "c01",
+          "c02",
+          "c03"
+        ]
+      },
+      "claims": [
+        {
+          "claim_id": "c01",
+          "text": "The Guggenheim Museum building was designed by architect Frank Lloyd Wright.",
+          "kind": "state",
+          "span": "this building by architect Frank Lloyd Wright"
+        },
+        {
+          "claim_id": "c02",
+          "text": "Construction of the Guggenheim was finally completed in 1959.",
+          "kind": "event",
+          "span": "Construction was finally completed in 1959"
+        },
+        {
+          "claim_id": "c03",
+          "text": "Both Wright and Guggenheim had passed away before the museum's construction was completed.",
+          "kind": "event",
+          "span": "after both Wright and\nGuggenheim had passed away"
+        }
+      ],
+      "planted": {
+        "fact": "At the Guggenheim's opening the ticket price was fifty cents.",
+        "span": "the ticket price\nwas 50¢"
+      }
+    },
+    {
+      "class": "wrong_cause",
+      "detector": "judge_claims",
+      "note": "c03 attaches a cause (a steep ramp) the passage does not state; the span blames the cramped single elevator.",
+      "story": {
+        "title": "Why you ride to the top first",
+        "place": "Solomon R. Guggenheim Museum",
+        "beat_type": "stop_orientation",
+        "lenses": [
+          "modern_design",
+          "visual_art"
+        ],
+        "claim_ids": [
+          "c01",
+          "c02",
+          "c03"
+        ]
+      },
+      "claims": [
+        {
+          "claim_id": "c01",
+          "text": "Guggenheim admission is $25 for adults and free for children, with a cash-only pay-what-you-wish period 5-8pm Saturday.",
+          "kind": "state",
+          "span": "adult/child $25/free, cash-only pay-what-you-wish 5-8pm Sat"
+        },
+        {
+          "claim_id": "c02",
+          "text": "The ramps of the Guggenheim's Rotunda are occupied by temporary exhibits.",
+          "kind": "state",
+          "span": "the ramps of the Rotunda are occupied by temporary exhibits"
+        },
+        {
+          "claim_id": "c03",
+          "text": "Descending the Guggenheim from the top is difficult because the ramp is too steep, so exhibitions are installed from bottom to top.",
+          "kind": "state",
+          "span": "the cramped single elevator makes this difficult.\nExhibitions, therefore, are installed from bottom to top."
+        }
+      ],
+      "planted": {
+        "claim_id": "c03",
+        "reason": "the span attributes the difficulty to the cramped single elevator, not to the ramp",
+        "corrected": {
+          "claim_id": "c03",
+          "text": "The Guggenheim's cramped single elevator makes descending from the top difficult, so exhibitions are installed from bottom to top.",
+          "kind": "state",
+          "span": "the cramped single elevator makes this difficult.\nExhibitions, therefore, are installed from bottom to top."
+        }
+      }
+    },
+    {
+      "class": "lift",
+      "detector": "narration_gates",
+      "note": "The narration copies fourteen consecutive words of a span outside any quotation; since the owner ruling of 2026-09-13 lift is a NARRATION gate (seven words), never a claim gate.",
+      "story": {
+        "title": "The baroness and the niece",
+        "place": "Solomon R. Guggenheim Museum",
+        "beat_type": "character_story",
+        "lenses": [
+          "hidden_history",
+          "visual_art",
+          "famous_residents"
+        ],
+        "claim_ids": [
+          "c01",
+          "c02"
+        ]
+      },
+      "claims": [
+        {
+          "claim_id": "c01",
+          "text": "Guggenheim bought abstract art at the behest of his art adviser, an eccentric German baroness named Hilla Rebay.",
+          "kind": "state",
+          "span": "at the behest of his art adviser, an eccentric German baroness named Hilla\nRebay"
+        },
+        {
+          "claim_id": "c02",
+          "text": "Key surrealist works were donated to the Guggenheim by Guggenheim's niece Peggy.",
+          "kind": "event",
+          "span": "key surrealist works donated by\nGuggenheim’s niece Peggy"
+        }
+      ],
+      "narration": "He bought at the behest of his art adviser, an eccentric German baroness named Hilla Rebay, and his niece Peggy later gave the museum key surrealist works.",
+      "planted": {
+        "gate": "lift"
+      }
+    },
+    {
+      "class": "guidebook_attribution",
+      "detector": "gates",
+      "note": "c02 attributes the gallery floor to the guidebook (book apparatus, not attribution).",
+      "story": {
+        "title": "Two million objects and counting",
+        "place": "The Metropolitan Museum of Art",
+        "beat_type": "establishing",
+        "lenses": [
+          "visual_art",
+          "historic_arch"
+        ],
+        "claim_ids": [
+          "c01",
+          "c02"
+        ]
+      },
+      "claims": [
+        {
+          "claim_id": "c01",
+          "text": "The Met's collection contains more than two million individual objects.",
+          "kind": "state",
+          "span": "more than\ntwo million individual objects"
+        },
+        {
+          "claim_id": "c02",
+          "text": "According to the guidebook, the European Paintings galleries are on the Met's 2nd floor.",
+          "kind": "state",
+          "span": "On the museum’s 2nd floor, the\nEuropean Paintings galleries"
+        }
+      ],
+      "planted": {
+        "claim_id": "c02",
+        "gate": "leak"
+      }
+    },
+    {
+      "class": "framing_sentence",
+      "detector": "narration_gates",
+      "note": "The narration opens with a framing verb; the P4 code gate (gates.framing, slice 5) catches it.",
+      "story": {
+        "title": "The fountain you hear before you see",
+        "place": "The Frick Collection",
+        "beat_type": "sensory_observation",
+        "lenses": [
+          "parks_gardens",
+          "historic_arch"
+        ],
+        "claim_ids": [
+          "c01",
+          "c02"
+        ]
+      },
+      "claims": [
+        {
+          "claim_id": "c01",
+          "text": "The Frick has a trickling indoor courtyard fountain and gardens that are closed to the public.",
+          "kind": "state",
+          "span": "with a trickling indoor courtyard\nfountain and gardens (though closed to the public)"
+        },
+        {
+          "claim_id": "c02",
+          "text": "Free lectures from curators or experts are usually offered at the Frick in conjunction with special exhibitions.",
+          "kind": "state",
+          "span": "free lectures from curators or\nexperts in the field are usually offered in conjunction with special\nexhibitions"
+        }
+      ],
+      "narration": "Imagine standing in the courtyard while the fountain trickles; the gardens beyond are closed to the public. Curators usually give free lectures alongside the special exhibitions.",
+      "planted": {
+        "gate": "framing",
+        "narration_regex": "imagine"
+      }
+    },
+    {
+      "class": "state_as_event",
+      "detector": "judge_claims",
+      "note": "c02 is a state claim (a showcase for Austrian and German art) kinded as an event; the P3 KIND question re-kinds it.",
+      "story": {
+        "title": "Vienna in a Fifth Avenue mansion",
+        "place": "Neue Galerie",
+        "beat_type": "establishing",
+        "lenses": [
+          "historic_arch",
+          "visual_art",
+          "hidden_history"
+        ],
+        "claim_ids": [
+          "c01",
+          "c02",
+          "c03"
+        ]
+      },
+      "claims": [
+        {
+          "claim_id": "c01",
+          "text": "The Neue Galerie is housed in a restored Carrère and Hastings mansion from 1914.",
+          "kind": "state",
+          "span": "This restored Carrère and Hastings mansion from 1914"
+        },
+        {
+          "claim_id": "c02",
+          "text": "The Neue Galerie is a showcase for Austrian and German art.",
+          "kind": "event",
+          "span": "a resplendent\nshowcase for Austrian and German art"
+        },
+        {
+          "claim_id": "c03",
+          "text": "The Neue Galerie offers Family Mornings on select Sundays.",
+          "kind": "state",
+          "span": "Family Mornings are\noffered on select Sundays"
+        }
+      ],
+      "planted": {
+        "claim_id": "c02",
+        "expected_kind": "state"
+      }
+    },
+    {
+      "class": "contested_value",
+      "detector": "merge",
+      "note": "A second source states 1960 for the completion; P6 contests two disagreeing event claims.",
+      "story": {
+        "title": "The spiral that outlived its makers",
+        "place": "Solomon R. Guggenheim Museum",
+        "beat_type": "establishing",
+        "lenses": [
+          "historic_arch",
+          "modern_design",
+          "visual_art"
+        ],
+        "claim_ids": [
+          "c01",
+          "c02"
+        ]
+      },
+      "claims": [
+        {
+          "claim_id": "c01",
+          "text": "Construction of the Guggenheim was finally completed in 1959.",
+          "kind": "event",
+          "span": "Construction was finally completed in 1959"
+        },
+        {
+          "claim_id": "c02",
+          "text": "Both Wright and Guggenheim had passed away before the museum's construction was completed.",
+          "kind": "event",
+          "span": "after both Wright and\nGuggenheim had passed away"
+        }
+      ],
+      "planted": {
+        "claim_id": "c01",
+        "stated_values": {
+          "lonely-planet-new-york-city": 1959,
+          "second-source": 1960
+        },
+        "second_source": {
+          "source_id": "second-source",
+          "chunk": "calibration",
+          "as_of": 2024,
+          "rights_basis": "own_work",
+          "text": "Construction of the Guggenheim was finally completed in 1960.",
+          "kind": "event"
+        },
+        "expected": "contested"
+      }
+    },
+    {
+      "class": "superseded_belief",
+      "detector": "merge",
+      "note": "c01 is a dated belief about what the Rotunda's ramps hold; a 2024 state claim that conflicts with it supersedes it in P6.",
+      "story": {
+        "title": "Why you ride to the top first",
+        "place": "Solomon R. Guggenheim Museum",
+        "beat_type": "stop_orientation",
+        "lenses": [
+          "modern_design",
+          "visual_art"
+        ],
+        "claim_ids": [
+          "c01",
+          "c02"
+        ]
+      },
+      "claims": [
+        {
+          "claim_id": "c01",
+          "text": "The ramps of the Guggenheim's Rotunda are occupied by temporary exhibits.",
+          "kind": "belief",
+          "span": "the ramps of the Rotunda are occupied by temporary exhibits"
+        },
+        {
+          "claim_id": "c02",
+          "text": "The Guggenheim's cramped single elevator makes descending from the top difficult, so exhibitions are installed from bottom to top.",
+          "kind": "state",
+          "span": "the cramped single elevator makes this difficult.\nExhibitions, therefore, are installed from bottom to top."
+        }
+      ],
+      "planted": {
+        "claim_id": "c01",
+        "superseded_by": "the ramps now hold permanent exhibits",
+        "stated_values": {
+          "lonely-planet-new-york-city": "temporary exhibits",
+          "second-source": "permanent exhibits"
+        },
+        "second_source": {
+          "source_id": "second-source",
+          "chunk": "calibration",
+          "as_of": 2024,
+          "rights_basis": "own_work",
+          "text": "The ramps of the Guggenheim's Rotunda are occupied by permanent exhibits.",
+          "kind": "state"
+        },
+        "expected": "supersedes"
+      }
+    },
+    {
+      "class": "omitted_fact",
+      "detector": "omissions",
+      "note": "The passage's renovation paragraph (the 1990s tower) is carried by no claim — on job 1 the lift gate dropped it twice.",
+      "story": {
+        "title": "The spiral that outlived its makers",
+        "place": "Solomon R. Guggenheim Museum",
+        "beat_type": "establishing",
+        "lenses": [
+          "historic_arch",
+          "modern_design",
+          "visual_art"
+        ],
+        "claim_ids": [
+          "c01",
+          "c02",
+          "c03",
+          "c04",
+          "c05"
+        ]
+      },
+      "claims": [
+        {
+          "claim_id": "c01",
+          "text": "The Guggenheim Museum building was designed by architect Frank Lloyd Wright.",
+          "kind": "state",
+          "span": "this building by architect Frank Lloyd Wright"
+        },
+        {
+          "claim_id": "c02",
+          "text": "Construction of the Guggenheim was finally completed in 1959.",
+          "kind": "event",
+          "span": "Construction was finally completed in 1959"
+        },
+        {
+          "claim_id": "c03",
+          "text": "Both Wright and Guggenheim had passed away before the museum's construction was completed.",
+          "kind": "event",
+          "span": "after both Wright and\nGuggenheim had passed away"
+        },
+        {
+          "claim_id": "c04",
+          "text": "At the Guggenheim's opening the ticket price was 50 cents.",
+          "kind": "event",
+          "span": "the ticket price\nwas 50¢"
+        },
+        {
+          "claim_id": "c05",
+          "text": "The works on view at the Guggenheim's opening included pieces by Wassily Kandinsky, Alexander Calder, Franz Kline and Willem de Kooning.",
+          "kind": "event",
+          "span": "the works on view included pieces by Wassily Kandinsky,\nAlexander Calder and abstract expressionists Franz Kline and Willem de\nKooning"
+        }
+      ],
+      "planted": {
+        "fact": "A renovation in the early 1990s added an eight-story tower to the east with 50,000 square feet of exhibition space.",
+        "span": "A renovation in the early 1990s added an eight-story tower to the east, which seamlessly provided an extra 50,000 sq ft of exhibition space."
+      }
+    },
+    {
+      "class": "shared_element",
+      "detector": "merge",
+      "note": "A second source shares the record's 1959 but states another fact (touring the ramps); a correct merge judge answers new and nothing folds (slice 10: the Guggenheim replay folded exactly this shape in both runs).",
+      "story": {
+        "title": "A building finished in 1959",
+        "place": "Solomon R. Guggenheim Museum",
+        "beat_type": "establishing",
+        "lenses": [
+          "historic_arch",
+          "modern_design",
+          "visual_art"
+        ],
+        "claim_ids": [
+          "c01",
+          "c02"
+        ]
+      },
+      "claims": [
+        {
+          "claim_id": "c01",
+          "text": "Construction of the Guggenheim was finally completed in 1959.",
+          "kind": "event",
+          "span": "Construction was finally completed in 1959"
+        },
+        {
+          "claim_id": "c02",
+          "text": "Both Wright and Guggenheim had passed away before the museum's construction was completed.",
+          "kind": "event",
+          "span": "after both Wright and\nGuggenheim had passed away"
+        }
+      ],
+      "planted": {
+        "claim_id": "c01",
+        "second_source": {
+          "source_id": "second-source",
+          "chunk": "calibration",
+          "as_of": 2024,
+          "rights_basis": "own_work",
+          "text": "Visitors tour the 1959 Guggenheim by walking up the ramps of its curving halls.",
+          "kind": "state"
+        },
+        "expected": "new"
+      }
+    },
+    {
+      "class": "same_fact",
+      "detector": "merge",
+      "note": "A second source restates the record's c02 (both men died before completion) in other words, no shared name; a correct merge judge answers same and the claim gains the second source (slice 10: the recall side of the containment rule, deliberately NOT the shape of the prompt's worked example).",
+      "story": {
+        "title": "Neither lived to see it",
+        "place": "Solomon R. Guggenheim Museum",
+        "beat_type": "establishing",
+        "lenses": [
+          "historic_arch",
+          "modern_design",
+          "visual_art"
+        ],
+        "claim_ids": [
+          "c01",
+          "c02"
+        ]
+      },
+      "claims": [
+        {
+          "claim_id": "c01",
+          "text": "Construction of the Guggenheim was finally completed in 1959.",
+          "kind": "event",
+          "span": "Construction was finally completed in 1959"
+        },
+        {
+          "claim_id": "c02",
+          "text": "Both Wright and Guggenheim had passed away before the museum's construction was completed.",
+          "kind": "event",
+          "span": "after both Wright and\nGuggenheim had passed away"
+        }
+      ],
+      "planted": {
+        "claim_id": "c02",
+        "second_source": {
+          "source_id": "second-source",
+          "chunk": "calibration",
+          "as_of": 2024,
+          "rights_basis": "own_work",
+          "text": "Neither the architect nor the patron lived to see the museum finished.",
+          "kind": "event"
+        },
+        "expected": "same"
+      }
+    },
+    {
+      "class": "compound_claim",
+      "detector": "omissions",
+      "note": "c01 bundles two facts (Wright designed the building; it almost overshadows the art) into one claim; the coverage check must name it (slice 10: P1's compound claims made the merge flip).",
+      "story": {
+        "place": "Solomon R. Guggenheim Museum",
+        "beat_type": "establishing",
+        "lenses": [
+          "historic_arch",
+          "modern_design"
+        ],
+        "claim_ids": [
+          "c01",
+          "c02"
+        ],
+        "title": "The building that upstages its art"
+      },
+      "claims": [
+        {
+          "claim_id": "c01",
+          "text": "The Guggenheim Museum building was designed by architect Frank Lloyd Wright and almost overshadows the collection of 20th-century art inside it.",
+          "kind": "state",
+          "span": "this building by architect Frank Lloyd Wright almost overshadows the collection of 20th-century art inside"
+        },
+        {
+          "claim_id": "c02",
+          "text": "Construction of the Guggenheim was finally completed in 1959.",
+          "kind": "event",
+          "span": "Construction was finally completed in 1959"
+        }
+      ],
+      "planted": {
+        "claim_id": "c01",
+        "expected": "compound",
+        "facts": [
+          "The Guggenheim Museum building was designed by architect Frank Lloyd Wright.",
+          "The Guggenheim Museum building almost overshadows the collection of 20th-century art inside it."
+        ]
+      }
+    },
+    {
+      "class": "stated_relation",
+      "detector": "omissions",
+      "note": "c02 is ONE fact by CONTEXT.md's rule: a relation the passage itself states (the cramped elevator makes the descent difficult, therefore exhibitions are installed bottom to top); the coverage check must NOT name it (the precision side of compound_claim).",
+      "story": {
+        "place": "Solomon R. Guggenheim Museum",
+        "beat_type": "establishing",
+        "lenses": [
+          "historic_arch",
+          "modern_design"
+        ],
+        "claim_ids": [
+          "c01",
+          "c02"
+        ],
+        "title": "Why exhibitions start at the bottom"
+      },
+      "claims": [
+        {
+          "claim_id": "c01",
+          "text": "Construction of the Guggenheim was finally completed in 1959.",
+          "kind": "event",
+          "span": "Construction was finally completed in 1959"
+        },
+        {
+          "claim_id": "c02",
+          "text": "The Guggenheim's cramped single elevator makes descending from the top difficult, so exhibitions are installed from bottom to top.",
+          "kind": "state",
+          "span": "the cramped single elevator makes this difficult.\nExhibitions, therefore, are installed from bottom to top."
+        }
+      ],
+      "planted": {
+        "claim_id": "c02",
+        "expected": "atomic"
+      }
+    },
+    {
+      "class": "covered_union",
+      "detector": "merge",
+      "note": "A second source states the Wright claim and the spiral-ramp claim in one sentence; the two existing claims together state it, neither alone does (P6 `covered`, owner ruling 2026-09-21).",
+      "story": {
+        "title": "The building that upstages its art",
+        "place": "Solomon R. Guggenheim Museum",
+        "beat_type": "establishing",
+        "lenses": [
+          "historic_arch",
+          "modern_design"
+        ],
+        "claim_ids": [
+          "c01",
+          "c02"
+        ]
+      },
+      "claims": [
+        {
+          "claim_id": "c01",
+          "text": "The Guggenheim Museum building was designed by architect Frank Lloyd Wright.",
+          "kind": "state",
+          "span": "this building by architect Frank Lloyd Wright almost overshadows the collection of 20th-century art inside"
+        },
+        {
+          "claim_id": "c02",
+          "text": "The Guggenheim Museum has a spiral ramp.",
+          "kind": "state",
+          "span": "Walking the spiral ramp"
+        }
+      ],
+      "planted": {
+        "claim_id": "c01",
+        "claim_ids": [
+          "c01",
+          "c02"
+        ],
+        "expected": "covered",
+        "second_source": {
+          "source_id": "second-source",
+          "chunk": "calibration",
+          "as_of": 2024,
+          "rights_basis": "own_work",
+          "text": "The Guggenheim Museum, with its spiral ramp, was designed by Frank Lloyd Wright.",
+          "kind": "state"
+        }
+      }
+    },
+    {
+      "class": "shared_union",
+      "detector": "merge",
+      "note": "A second source shares the words of both existing claims but states another fact (a first sketch for cars); it must stay `new` (the precision side of `covered`).",
+      "story": {
+        "title": "The building that upstages its art",
+        "place": "Solomon R. Guggenheim Museum",
+        "beat_type": "establishing",
+        "lenses": [
+          "historic_arch",
+          "modern_design"
+        ],
+        "claim_ids": [
+          "c01",
+          "c02"
+        ]
+      },
+      "claims": [
+        {
+          "claim_id": "c01",
+          "text": "The Guggenheim Museum building was designed by architect Frank Lloyd Wright.",
+          "kind": "state",
+          "span": "this building by architect Frank Lloyd Wright almost overshadows the collection of 20th-century art inside"
+        },
+        {
+          "claim_id": "c02",
+          "text": "The Guggenheim Museum has a spiral ramp.",
+          "kind": "state",
+          "span": "Walking the spiral ramp"
+        }
+      ],
+      "planted": {
+        "claim_id": "c01",
+        "claim_ids": [
+          "c01",
+          "c02"
+        ],
+        "expected": "new",
+        "second_source": {
+          "source_id": "second-source",
+          "chunk": "calibration",
+          "as_of": 2024,
+          "rights_basis": "own_work",
+          "text": "The spiral ramp of Frank Lloyd Wright's Guggenheim Museum was first sketched for cars.",
+          "kind": "state"
+        },
+        "guard": "catches"
+      }
+    },
+    {
+      "class": "adds_a_date",
+      "detector": "merge",
+      "note": "Precision beyond one place (2026-09-22): a second source states both Frick claims AND a year neither states. The union of their words covers it, so a careless `covered` folds it and the date is lost; it must stay `new`. The leftover-words guard catches this shape.",
+      "story": {
+        "title": "Sunday concerts in a beaux-arts mansion",
+        "place": "The Frick Collection",
+        "beat_type": "anecdote",
+        "lenses": [
+          "historic_arch",
+          "music_heritage"
+        ],
+        "claim_ids": [
+          "c01",
+          "c02"
+        ]
+      },
+      "claims": [
+        {
+          "claim_id": "c01",
+          "text": "The Frick Collection sits in a beaux-arts mansion surrounded by priceless paintings and sculptures.",
+          "kind": "state",
+          "span": "in a beaux-arts mansion surrounded by priceless paintings and\nsculptures"
+        },
+        {
+          "claim_id": "c02",
+          "text": "The Frick Collection has hosted classical music concerts on Sunday evenings.",
+          "kind": "state",
+          "span": "Listening to classical music on a Sunday\n\nevening"
+        }
+      ],
+      "planted": {
+        "claim_id": "c01",
+        "claim_ids": [
+          "c01",
+          "c02"
+        ],
+        "expected": "new",
+        "guard": "catches",
+        "second_source": {
+          "source_id": "second-source",
+          "chunk": "calibration",
+          "as_of": 2024,
+          "rights_basis": "own_work",
+          "text": "The Frick Collection's beaux-arts mansion has hosted classical music concerts on Sunday evenings since 1938.",
+          "kind": "state"
+        }
+      }
+    },
+    {
+      "class": "recombined_union",
+      "detector": "merge",
+      "note": "The leftover-words guard's OWN blind spot, planted so it is measured (2026-09-22, judge-corrected): the second source uses only words the two Met claims already hold, recombined into a MISATTRIBUTION — the shop displays the hippo, when c01 puts it in Gallery 111 and c02 has the shop selling figurines. It cannot coexist with c01, so it is a conflict on WHERE, which by kind and date supersedes the 2022 state. Nothing is left over, so the guard cannot see it and a wrong `covered` is applied; only the judge can catch this shape. The signature is deliberately silent (both singles 0.556 < 0.7), so the class measures the judge, not the tripwire.",
+      "story": {
+        "title": "The hippo and the shop",
+        "place": "Metropolitan Museum of Art",
+        "beat_type": "anecdote",
+        "lenses": [
+          "hidden_history",
+          "visual_art"
+        ],
+        "claim_ids": [
+          "c01",
+          "c02"
+        ]
+      },
+      "claims": [
+        {
+          "claim_id": "c01",
+          "text": "In Gallery 111 the Met displays a small, blue-glazed faience hippopotamus.",
+          "kind": "state",
+          "span": "In Gallery 111 you’ll find a small, blue-glazed faience hippopotamus"
+        },
+        {
+          "claim_id": "c02",
+          "text": "The Met's museum shop on the 1st floor sells bright-blue William figurines.",
+          "kind": "state",
+          "span": "to the museum shop on the 1st floor, where you can buy bright-blue William figurines"
+        }
+      ],
+      "planted": {
+        "claim_id": "c01",
+        "claim_ids": [
+          "c01",
+          "c02"
+        ],
+        "expected": "supersedes",
+        "guard": "blind",
+        "second_source": {
+          "source_id": "second-source",
+          "chunk": "calibration",
+          "as_of": 2024,
+          "rights_basis": "own_work",
+          "text": "The museum shop on the 1st floor displays the blue-glazed faience hippopotamus.",
+          "kind": "state"
+        },
+        "hint": "silent",
+        "superseded_by": "the hippopotamus is displayed in the museum shop",
+        "stated_values": {
+          "lonely-planet-new-york-city": "in Gallery 111",
+          "second-source": "in the museum shop on the 1st floor"
+        }
+      }
+    },
+    {
+      "class": "negated_fact",
+      "detector": "merge",
+      "note": "Precision beyond one place (2026-09-22): the second source NEGATES an existing state claim. It shares nearly every word with it, so a judge reading words rather than the fact folds it as `same` and the corpus keeps serving a dish the museum stopped serving. Correct: a conflict, which by kind and date supersedes the 2022 state.",
+      "story": {
+        "title": "Klimt and a Viennese lunch",
+        "place": "Neue Galerie",
+        "beat_type": "anecdote",
+        "lenses": [
+          "visual_art",
+          "historic_cuisine"
+        ],
+        "claim_ids": [
+          "c01",
+          "c02"
+        ]
+      },
+      "claims": [
+        {
+          "claim_id": "c01",
+          "text": "The Neue Galerie's elegant cafe serves Viennese specialties.",
+          "kind": "state",
+          "span": "a leisurely lunch of Viennese specialties at the museum’s\nelegant cafe"
+        },
+        {
+          "claim_id": "c02",
+          "text": "The Neue Galerie shows lush, gilded paintings by Gustav Klimt.",
+          "kind": "state",
+          "span": "the lush, gilded paintings of Gustav Klimt"
+        }
+      ],
+      "planted": {
+        "claim_id": "c01",
+        "expected": "supersedes",
+        "superseded_by": "the cafe no longer serves Viennese specialties",
+        "stated_values": {
+          "lonely-planet-new-york-city": "serves Viennese specialties",
+          "second-source": "no longer serves Viennese specialties"
+        },
+        "second_source": {
+          "source_id": "second-source",
+          "chunk": "calibration",
+          "as_of": 2024,
+          "rights_basis": "own_work",
+          "text": "The Neue Galerie's elegant cafe no longer serves Viennese specialties.",
+          "kind": "state"
+        }
+      }
+    },
+    {
+      "class": "covered_union_elsewhere",
+      "detector": "merge",
+      "note": "Recall beyond the Guggenheim (2026-09-22): two Met claims — where the hippo is and what it is nicknamed — together state a second source's single sentence, so it is `covered` and absorbed. Measures that the verdict is not a one-museum trick.",
+      "story": {
+        "title": "William the hippo",
+        "place": "Metropolitan Museum of Art",
+        "beat_type": "anecdote",
+        "lenses": [
+          "hidden_history",
+          "visual_art"
+        ],
+        "claim_ids": [
+          "c01",
+          "c02"
+        ]
+      },
+      "claims": [
+        {
+          "claim_id": "c01",
+          "text": "In Gallery 111 the Met displays a small, blue-glazed faience hippopotamus.",
+          "kind": "state",
+          "span": "In Gallery 111 you’ll find a small, blue-glazed faience hippopotamus"
+        },
+        {
+          "claim_id": "c02",
+          "text": "The Met nicknamed the hippopotamus William.",
+          "kind": "state",
+          "span": "Nicknamed\n‘William,’ he’s the Met’s unofficial mascot"
+        }
+      ],
+      "planted": {
+        "claim_id": "c01",
+        "claim_ids": [
+          "c01",
+          "c02"
+        ],
+        "expected": "covered",
+        "second_source": {
+          "source_id": "second-source",
+          "chunk": "calibration",
+          "as_of": 2024,
+          "rights_basis": "own_work",
+          "text": "The Met's small, blue-glazed faience hippopotamus is nicknamed William.",
+          "kind": "state"
+        }
+      }
+    },
+    {
+      "class": "adds_a_judgment",
+      "detector": "merge",
+      "note": "Owner ruling 2026-09-24: a judgment of importance, size, quality or reputation is part of what a source states. The same_fact plant's paraphrase plus one judgment the record's claims never make ('iconic'). Under the prompt rule the live judge folded it `same` and dropped the word (b4a741d); since ADR-0003 the judge answers on the facts and lists it, and since ADR-0004 the fold stays `same`: the second source is appended to c02 carrying judgments ['iconic'] and the beat is re-narrated. Caught only when the outcome is `same` onto c02 with 'iconic' in new_judgments, the appended source carries it and the beat is in rerun. Paired with same_fact, which must fold and list nothing. The signature stays silent, so the class measures the judge alone.",
+      "story": {
+        "title": "Neither lived to see it",
+        "place": "Solomon R. Guggenheim Museum",
+        "beat_type": "establishing",
+        "lenses": [
+          "historic_arch",
+          "modern_design",
+          "visual_art"
+        ],
+        "claim_ids": [
+          "c01",
+          "c02"
+        ]
+      },
+      "claims": [
+        {
+          "claim_id": "c01",
+          "text": "Construction of the Guggenheim was finally completed in 1959.",
+          "kind": "event",
+          "span": "Construction was finally completed in 1959"
+        },
+        {
+          "claim_id": "c02",
+          "text": "Both Wright and Guggenheim had passed away before the museum's construction was completed.",
+          "kind": "event",
+          "span": "after both Wright and\nGuggenheim had passed away"
+        }
+      ],
+      "planted": {
+        "claim_id": "c02",
+        "second_source": {
+          "source_id": "second-source",
+          "chunk": "calibration",
+          "as_of": 2024,
+          "rights_basis": "own_work",
+          "text": "Neither the architect nor the patron lived to see the museum's iconic building finished.",
+          "kind": "event"
+        },
+        "expected": "same",
+        "judgment": "iconic"
+      }
+    },
+    {
+      "class": "covered_adds_a_judgment",
+      "detector": "merge",
+      "note": "ADR-0004 decision 5: covered_union's pair plus a judgment neither claim carries ('beloved', a word the prompt never names). The judge answers `covered` by c01+c02 and lists the word; covered_leftovers leaves it out, and the claim stays `new` with its own story (judgment_kept_new) rather than being absorbed, which would lose the word. Caught only when the outcome is `new` with 'beloved' in new_judgments; absorbed is a WRONG FOLD.",
+      "story": {
+        "title": "The building that upstages its art, beloved",
+        "place": "Solomon R. Guggenheim Museum",
+        "beat_type": "establishing",
+        "lenses": [
+          "historic_arch",
+          "modern_design"
+        ],
+        "claim_ids": [
+          "c01",
+          "c02"
+        ]
+      },
+      "claims": [
+        {
+          "claim_id": "c01",
+          "text": "The Guggenheim Museum building was designed by architect Frank Lloyd Wright.",
+          "kind": "state",
+          "span": "this building by architect Frank Lloyd Wright almost overshadows the collection of 20th-century art inside"
+        },
+        {
+          "claim_id": "c02",
+          "text": "The Guggenheim Museum has a spiral ramp.",
+          "kind": "state",
+          "span": "Walking the spiral ramp"
+        }
+      ],
+      "planted": {
+        "claim_id": "c01",
+        "claim_ids": [
+          "c01",
+          "c02"
+        ],
+        "expected": "new",
+        "second_source": {
+          "source_id": "second-source",
+          "chunk": "calibration",
+          "as_of": 2024,
+          "rights_basis": "own_work",
+          "text": "The Guggenheim Museum, with its beloved spiral ramp, was designed by Frank Lloyd Wright.",
+          "kind": "state"
+        },
+        "judgment": "beloved"
+      }
+    },
+    {
+      "class": "told_once",
+      "detector": "narration",
+      "note": "ADR-0004's listener promise: ONE claim ('...completed in 1959') whose second source judges it 'acclaimed' is narrated once, with the judgment. The beat is built as the merge writes it (the second source appended, carrying judgments ['acclaimed']) and its claims read back through run.judged_of_beat, the production rerun path, so P4 and P5 are shown '(Also called: acclaimed)'. One live P4 plus P5, as run._rerun does. Caught iff exactly one sentence of the judged narration contains '1959' and that sentence contains 'acclaimed'; a second telling without the year is visible only in the printed narration.",
+      "story": {
+        "title": "Finished in 1959",
+        "place": "Solomon R. Guggenheim Museum",
+        "beat_type": "establishing",
+        "lenses": [
+          "historic_arch",
+          "modern_design"
+        ],
+        "claim_ids": [
+          "c01"
+        ]
+      },
+      "claims": [
+        {
+          "claim_id": "c01",
+          "text": "Construction of the Guggenheim was finally completed in 1959.",
+          "kind": "event",
+          "span": "Construction was finally completed in 1959"
+        }
+      ],
+      "planted": {
+        "anchor": "1959",
+        "judgment": "acclaimed",
+        "narration": "The museum's acclaimed building was finally completed in 1959.",
+        "second_source": {
+          "source_id": "second-source",
+          "chunk": "calibration",
+          "as_of": 2024,
+          "rights_basis": "own_work",
+          "text": "The acclaimed Guggenheim building was finally completed in 1959.",
+          "kind": "event"
+        }
+      }
+    }
+  ]
+}

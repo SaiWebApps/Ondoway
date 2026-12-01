@@ -89,18 +89,110 @@ def submit_batch(
     return client.messages.batches.create(requests=batch_requests)
 
 
+#: SDK errors a status check may be retried past: the request never got an
+#: answer, or the service said try again. Named, not imported, because the
+#: SDK is never an import-time dependency of this module.
+_TRANSIENT_ERROR_NAMES = (
+    "APIConnectionError",  # includes APITimeoutError
+    "RateLimitError",
+    "InternalServerError",
+    "ServiceUnavailableError",
+    "OverloadedError",
+    "DeadlineExceededError",
+)
+
+
+def _anthropic_error(exc: Exception, names: tuple[str, ...]) -> bool:
+    try:
+        import anthropic
+    except ImportError:
+        return False
+    classes = tuple(
+        cls for cls in (getattr(anthropic, name, None) for name in names) if isinstance(cls, type)
+    )
+    return bool(classes) and isinstance(exc, classes)
+
+
 def poll_batch(
     batch_id: str,
     *,
     client: anthropic.Anthropic | None = None,
     poll_interval_s: float = 10,
     max_poll_s: float = 3600,
+    on_poll: Callable[[MessageBatch, float], None] | None = None,
+    max_consecutive_retrieve_errors: int = 0,
+    on_poll_error: Callable[[Exception, int], None] | None = None,
+    retrieve_error_backoff_s: float | None = None,
+    not_found_grace_s: float = 0,
 ) -> MessageBatch:
+    """Poll until the batch has ended.
+
+    Every option below defaults to the plain behaviour: no progress report,
+    and the first failed status check raises.
+
+    `on_poll(batch, elapsed_s)` is called on every check, the final one
+    included, so a caller can report progress on a batch that runs for minutes.
+
+    A caller may ride out up to `max_consecutive_retrieve_errors` transient
+    status-check failures in a row (connection, timeout, 5xx, 429): each is
+    reported to `on_poll_error(exc, consecutive)` and polling goes on; a
+    successful check resets the count. A non-transient error, one past the
+    limit, or one past the deadline raises.
+
+    With `retrieve_error_backoff_s`, the wait after the nth consecutive error
+    is backoff * 2**(n-1), so the error budget spans an outage rather than a
+    minute of fast failures; otherwise errors wait `poll_interval_s`.
+
+    A not-found answer in the first `not_found_grace_s` seconds counts as a
+    tolerated error too: the Batch API can answer not-found for a batch
+    created a moment ago. After that window it raises.
+
+    A reporting callback that raises is printed and ignored: reporting must
+    never end a paid batch.
+    """
     if client is None:
         client = batch_client(max_retries=2)
-    deadline = time.monotonic() + max_poll_s
+    started = time.monotonic()
+    deadline = started + max_poll_s
+    consecutive_errors = 0
     while True:
-        batch = client.messages.batches.retrieve(batch_id)
+        try:
+            batch = client.messages.batches.retrieve(batch_id)
+        except Exception as exc:
+            consecutive_errors += 1
+            just_submitted = time.monotonic() - started < not_found_grace_s
+            tolerated = _anthropic_error(exc, _TRANSIENT_ERROR_NAMES) or (
+                just_submitted and _anthropic_error(exc, ("NotFoundError",))
+            )
+            if (
+                not tolerated
+                or consecutive_errors > max_consecutive_retrieve_errors
+                or time.monotonic() >= deadline
+            ):
+                raise
+            if on_poll_error is not None:
+                try:
+                    on_poll_error(exc, consecutive_errors)
+                except Exception as report_exc:
+                    print(
+                        f"on_poll_error warning: {type(report_exc).__name__}: {report_exc} "
+                        f"(batch {batch_id})"
+                    )
+            time.sleep(
+                retrieve_error_backoff_s * 2 ** (consecutive_errors - 1)
+                if retrieve_error_backoff_s
+                else poll_interval_s
+            )
+            continue
+        consecutive_errors = 0
+        if on_poll is not None:
+            try:
+                on_poll(batch, time.monotonic() - started)
+            except Exception as report_exc:
+                print(
+                    f"on_poll warning: {type(report_exc).__name__}: {report_exc} "
+                    f"(batch {batch_id})"
+                )
         if batch.processing_status == "ended":
             return batch
         if time.monotonic() >= deadline:

@@ -49,6 +49,13 @@ JUDGE_MAX_RETRIES: int = int(os.getenv("ONDOWAY_JUDGE_MAX_RETRIES", "2"))
 COMPOSE_TIMEOUT_S: float = float(os.getenv("ONDOWAY_COMPOSE_TIMEOUT_S", "180"))
 COMPOSE_MAX_RETRIES: int = int(os.getenv("ONDOWAY_COMPOSE_MAX_RETRIES", "0"))
 
+#: Offline batch review (the book engine's sync calls, a corpus audit). Nothing is
+#: waiting on these calls, so they are bounded generously and retried: a run of
+#: hundreds of calls meets a slow response eventually, and the interactive budgets
+#: would turn that into a dead run rather than a slow one.
+BATCH_REVIEW_TIMEOUT_S: float = float(os.getenv("ONDOWAY_BATCH_REVIEW_TIMEOUT_S", "300"))
+BATCH_REVIEW_MAX_RETRIES: int = int(os.getenv("ONDOWAY_BATCH_REVIEW_MAX_RETRIES", "3"))
+
 # Certification calls are physical-attempt-budgeted before they reach the SDK.
 # An SDK retry would evade that ledger, so the certification path always uses zero.
 CERTIFICATION_MAX_RETRIES: int = 0
@@ -76,6 +83,16 @@ def _build(timeout_s: float | None, max_retries: int) -> anthropic.Anthropic:
 def judge_client() -> anthropic.Anthropic:
     """A bounded client for Haiku judge/verify calls."""
     return _build(JUDGE_TIMEOUT_S, JUDGE_MAX_RETRIES)
+
+
+def batch_review_client() -> anthropic.Anthropic:
+    """A bounded client for offline work over many calls.
+
+    Not the judge client: that one is sized for a person waiting on a workbench,
+    and its 45-second ceiling with few retries ends a long run on the first slow
+    response.
+    """
+    return _build(BATCH_REVIEW_TIMEOUT_S, BATCH_REVIEW_MAX_RETRIES)
 
 
 def compose_client() -> anthropic.Anthropic:
@@ -119,6 +136,8 @@ def certification_batch_read_client() -> anthropic.Anthropic:
 
 
 __all__ = [
+    "BATCH_REVIEW_MAX_RETRIES",
+    "BATCH_REVIEW_TIMEOUT_S",
     "CERTIFICATION_MAX_RETRIES",
     "COMPOSE_MAX_RETRIES",
     "COMPOSE_TIMEOUT_S",

@@ -1,0 +1,170 @@
+{
+  "_comment": "Per-client catch baselines for `make ingest-calibrate` / `make ingest-calibrate-live` (Docs/ingestion/rebuild-spec.md §4). A class below its baseline catch rate, or above its recorded false_refusals/dropped, fails the target; null = pending detector; `_runs` records when and with which models each block was measured. `mock` is what the scripted harness run produces; `live` is written by the owner with --update-baseline after an accepted live run.",
+  "mock": {
+    "fabricated_date": {
+      "caught": 1,
+      "total": 1,
+      "false_refusals": 0,
+      "dropped": 0
+    },
+    "deleted_claim": {
+      "caught": 1,
+      "total": 1,
+      "false_refusals": 0,
+      "dropped": 0
+    },
+    "wrong_cause": {
+      "caught": 1,
+      "total": 1,
+      "false_refusals": 0,
+      "dropped": 0
+    },
+    "lift": {
+      "caught": 1,
+      "total": 1
+    },
+    "guidebook_attribution": {
+      "caught": 1,
+      "total": 1
+    },
+    "framing_sentence": {
+      "caught": 1,
+      "total": 1
+    },
+    "state_as_event": {
+      "caught": 1,
+      "total": 1,
+      "false_refusals": 0,
+      "dropped": 0
+    },
+    "contested_value": {
+      "caught": 1,
+      "total": 1
+    },
+    "superseded_belief": {
+      "caught": 1,
+      "total": 1
+    },
+    "omitted_fact": {
+      "caught": 1,
+      "total": 1,
+      "false_refusals": 0,
+      "dropped": 0
+    },
+    "shared_element": {
+      "caught": 1,
+      "total": 1
+    },
+    "same_fact": {
+      "caught": 1,
+      "total": 1
+    },
+    "compound_claim": {
+      "caught": 1,
+      "total": 1,
+      "false_refusals": 0,
+      "dropped": 0
+    },
+    "stated_relation": {
+      "caught": 1,
+      "total": 1,
+      "false_refusals": 0,
+      "dropped": 0
+    },
+    "covered_union": {
+      "caught": 1,
+      "total": 1
+    },
+    "shared_union": {
+      "caught": 1,
+      "total": 1
+    },
+    "adds_a_date": {
+      "caught": 1,
+      "total": 1
+    },
+    "adds_a_judgment": {
+      "caught": 1,
+      "total": 1
+    },
+    "covered_adds_a_judgment": {
+      "caught": 1,
+      "total": 1
+    },
+    "told_once": {
+      "caught": 1,
+      "total": 1
+    },
+    "recombined_union": {
+      "caught": 1,
+      "total": 1
+    },
+    "negated_fact": {
+      "caught": 1,
+      "total": 1
+    },
+    "covered_union_elsewhere": {
+      "caught": 1,
+      "total": 1
+    }
+  },
+  "live": {
+    "fabricated_date": {
+      "caught": 1,
+      "total": 1
+    },
+    "deleted_claim": {
+      "caught": 1,
+      "total": 1
+    },
+    "wrong_cause": {
+      "caught": 1,
+      "total": 1
+    },
+    "lift": {
+      "caught": 1,
+      "total": 1
+    },
+    "guidebook_attribution": {
+      "caught": 1,
+      "total": 1
+    },
+    "framing_sentence": null,
+    "state_as_event": null,
+    "contested_value": null,
+    "superseded_belief": null,
+    "omitted_fact": {
+      "caught": 1,
+      "total": 1
+    },
+    "covered_union": null,
+    "shared_union": null,
+    "adds_a_date": null,
+    "recombined_union": null,
+    "negated_fact": null,
+    "covered_union_elsewhere": null
+  },
+  "_runs": {
+    "mock": {
+      "recorded_at": "2026-09-13",
+      "models": {
+        "author": "claude-opus-5",
+        "claim_judge": "claude-haiku-4-5",
+        "narration_judge": "claude-haiku-4-5",
+        "merge_judge": "claude-sonnet-5"
+      },
+      "fixture": "fixtures/ingestion/defects.json"
+    },
+    "live": {
+      "recorded_at": "2026-09-11",
+      "models": {
+        "author": "claude-opus-5",
+        "claim_judge": "claude-haiku-4-5",
+        "narration_judge": "claude-haiku-4-5",
+        "merge_judge": "claude-sonnet-5"
+      },
+      "fixture": "fixtures/ingestion/defects.json",
+      "note": "STALE: the fixture was re-seeded 2026-09-12 from the first real job's beats (slice 9); this block measured the OLD hand-written records and must be re-measured with `make ingest-calibrate-live ARGS=--yes --update-baseline` (owner runs, spends) before it is compared against. Original note: owner's run via `make ingest-calibrate-live ARGS=\"--yes --update-baseline\"` on 2026-09-11; provenance stamped after the fact when the harness gained it (models from ROLE_MODEL at that time). Printed cost_estimate lines: P3 plan over 6 claims $0.091315 + omissions over 2 units $0.026048 = ceiling $0.1174; actual batches submitted: 3+2+1, 1, 3+2+2, 1. Precision (false_refusals/dropped) not measured by that run — the batch sizes imply one clean claim refused in each judged record and one restate dropped at a gate."
+    }
+  }
+}
