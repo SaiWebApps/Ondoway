@@ -1597,3 +1597,133 @@ def test_a_live_server_that_took_the_port_during_the_wait_is_never_force_killed(
     assert not any("-9" in str(s) for s in signals), (
         "a live server that took the port during the wait was force-killed"
     )
+
+
+# ── the definitive bar proves the graphs its tracks use ──────────────────────
+
+
+def test_the_bars_own_check_proves_the_graphs_its_tracks_use(guard_probe):
+    """`make test` checks once up front, then runs five tracks with `LANE=`.
+    The up-front check runs in that same lane whatever LANE the caller
+    passes, so the dev graph it proves is the one every track reads."""
+    main, _worktree = guard_probe
+    (main / "scripts").mkdir()
+    (main / "scripts" / "preflight.py").write_text(
+        "import os, sys\n"
+        "print('checked-lane=[' + os.environ.get('ONDOWAY_LANE', '<unset>') + ']')\n"
+        "sys.exit(1)\n",
+        encoding="utf-8",
+    )
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("MAKE", "MFLAGS"))}
+    env.pop("LANE", None)
+    for goal in ("test", "audit"):
+        result = subprocess.run(
+            ["make", goal, "LANE=2"],
+            capture_output=True,
+            text=True,
+            cwd=str(main),
+            check=False,
+            timeout=60,
+            env=env,
+        )
+        assert "checked-lane=[]" in result.stdout, (
+            f"`make {goal} LANE=2` checked a different lane than its tracks run in:\n"
+            f"{result.stdout}{result.stderr}"
+        )
+
+
+# ── one dev-graph provisioning at a time ─────────────────────────────────────
+
+
+def test_concurrent_dev_data_repairs_provision_the_graph_once(monkeypatch, tmp_path):
+    """Several tracks can find one shared dev graph stale at once. Only one may
+    rebuild it; the rest wait, look again, and find it current. Rebuilds
+    running at once interleave their writes to the same graph."""
+    import threading as _threading
+
+    state = {"current": False, "provisions": 0}
+    monkeypatch.setattr(preflight, "LOCK_DIR", tmp_path)
+    monkeypatch.setattr(
+        preflight, "_probe_dev_data", lambda: preflight.Probe(state["current"], "probed")
+    )
+
+    def provision(argv, **kwargs):
+        state["provisions"] += 1
+        time.sleep(0.5)
+        state["current"] = True
+        return 0
+
+    monkeypatch.setattr(preflight, "_stream", provision)
+    results: list = []
+    workers = [
+        _threading.Thread(target=lambda: results.append(preflight._repair_dev_data()))
+        for _ in range(4)
+    ]
+    for worker in workers:
+        worker.start()
+    for worker in workers:
+        worker.join(timeout=30)
+
+    assert state["provisions"] == 1, f"the dev graph was provisioned {state['provisions']} times"
+    assert len(results) == 4 and all(r.ok for r in results), results
+
+
+# ── the committed Flutter lock is never rewritten by a check or a test run ───
+
+
+def _resolved_mobile(tmp_path, *, resolved_by: str, resolved_after_lock: bool):
+    mobile = tmp_path / "mobile"
+    (mobile / ".dart_tool").mkdir(parents=True)
+    (mobile / "pubspec.yaml").write_text("name: app\n", encoding="utf-8")
+    (mobile / "pubspec.lock").write_text("packages: {}\n", encoding="utf-8")
+    (mobile / ".dart_tool" / "package_config.json").write_text("{}", encoding="utf-8")
+    stamp = mobile / ".dart_tool" / "version"
+    stamp.write_text(resolved_by, encoding="utf-8")
+    lock_time = (mobile / "pubspec.lock").stat().st_mtime
+    offset = 10 if resolved_after_lock else -10
+    os.utime(stamp, (lock_time + offset, lock_time + offset))
+    return mobile
+
+
+@pytest.mark.parametrize(
+    ("resolved_by", "after_lock", "expected"),
+    [
+        ("3.47.2", True, True),
+        ("3.44.8", True, False),  # resolved by another Flutter SDK
+        ("3.47.2", False, False),  # the lock changed since the resolve
+    ],
+)
+def test_flutter_packages_count_as_resolved_only_for_this_sdk_and_this_lock(
+    monkeypatch, tmp_path, resolved_by, after_lock, expected
+):
+    """A resolve made by another Flutter SDK, or before the lock last changed,
+    is stale: `flutter test` would re-resolve it and rewrite the committed lock."""
+    mobile = _resolved_mobile(tmp_path, resolved_by=resolved_by, resolved_after_lock=after_lock)
+    monkeypatch.setattr(preflight, "MOBILE_DIR", mobile)
+    monkeypatch.setattr(preflight, "_flutter_sdk_version", lambda: "3.47.2")
+    assert preflight._probe_flutter_deps().ok is expected
+
+
+def test_resolving_flutter_packages_never_rewrites_the_committed_lock(monkeypatch, tmp_path):
+    """The repair installs exactly what pubspec.lock says, or fails naming why."""
+    mobile = _resolved_mobile(tmp_path, resolved_by="3.44.8", resolved_after_lock=True)
+    monkeypatch.setattr(preflight, "MOBILE_DIR", mobile)
+    monkeypatch.setattr(preflight, "_flutter_sdk_version", lambda: "3.44.8")
+    seen: list = []
+    monkeypatch.setattr(preflight, "_stream", lambda argv, **k: seen.append(list(argv)) or 1)
+    result = preflight._repair_flutter_deps()
+    assert seen and "--enforce-lockfile" in seen[0], seen
+    assert result.ok is False
+    assert "3.44.8" in result.detail, result.detail
+
+
+def test_flutter_test_runs_never_resolve_packages_themselves():
+    """`flutter test` resolves on its own unless told not to, and that resolve
+    ignores the lock. Preflight's lock-honouring resolve is the only one."""
+    runner = (ROOT / "scripts" / "flutter_test.sh").read_text(encoding="utf-8")
+    calls = [line for line in runner.splitlines() if line.strip().startswith("flutter test ")]
+    assert calls, "no flutter test call found in the runner"
+    assert all("--no-pub" in line for line in calls), calls
+    makefile = MAKEFILE.read_text(encoding="utf-8")
+    resolves = [line for line in makefile.splitlines() if "flutter pub get" in line]
+    assert resolves and all("--enforce-lockfile" in line for line in resolves), resolves

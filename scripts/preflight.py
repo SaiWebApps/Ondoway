@@ -28,6 +28,7 @@ exit codes.  Never match text out of another tool's human-readable output.
 from __future__ import annotations
 
 import argparse
+import fcntl
 import getpass
 import json
 import os
@@ -36,6 +37,7 @@ import shutil
 import socket
 import subprocess
 import sys
+import tempfile
 import time
 import urllib.error
 import urllib.request
@@ -48,6 +50,11 @@ ROOT = Path(__file__).resolve().parent.parent
 PROFILE_DIR = ROOT / "config" / "profiles"
 COMPOSE_FILE = ROOT / "docker-compose.yml"
 MAKEFILE = ROOT / "Makefile"
+MOBILE_DIR = ROOT / "mobile"
+# Shared by every checkout run as this user, not kept per checkout: all of
+# them use the same local graphs, so a lock that guards one must be visible to
+# every checkout.
+LOCK_DIR = Path(tempfile.gettempdir())
 
 KEYCHAIN_SERVICE = "ondoway-render-api-key"
 RENDER_API_KEY_URL = "https://dashboard.render.com/u/settings?add-api-key="
@@ -631,16 +638,33 @@ def _probe_dev_data() -> Probe:
 
 
 def _repair_dev_data() -> Probe:
+    """Provision this lane's dev graph, one writer at a time per graph.
+
+    Concurrent `make test` tracks share one dev graph and can all find it stale
+    at once. Provisioning is a schema apply plus one deploy per city, all
+    writing that graph, so two at once interleave their writes. A waiter
+    re-checks once it holds the lock: the graph the previous holder
+    provisioned needs no second write.
+    """
     dev = _lane_database("dev")
-    print(f"    -> scripts/ensure_dev_data.py   (WRITES to the {dev.key} graph on :{dev.port})")
-    # The same environment the probe uses. Without it the script refuses outright.
-    if _stream(
-        [str(_venv_python()), "scripts/ensure_dev_data.py"],
-        cwd=ROOT,
-        env=_local_profile_env(),
-    ):
-        return Probe(False, "provisioning failed -- see the output above")
-    return _probe_dev_data()
+    with open(LOCK_DIR / f"ondoway-dev-data-{dev.port}.lock", "w") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            print(f"    another run is provisioning the {dev.key} graph -- waiting for it")
+            fcntl.flock(lock, fcntl.LOCK_EX)
+        current = _probe_dev_data()
+        if current.ok:
+            return current
+        print(f"    -> scripts/ensure_dev_data.py   (WRITES to the {dev.key} graph on :{dev.port})")
+        # The same environment the probe uses. Without it the script refuses outright.
+        if _stream(
+            [str(_venv_python()), "scripts/ensure_dev_data.py"],
+            cwd=ROOT,
+            env=_local_profile_env(),
+        ):
+            return Probe(False, "provisioning failed -- see the output above")
+        return _probe_dev_data()
 
 
 # ── routing ──────────────────────────────────────────────────────────────────
@@ -1122,19 +1146,59 @@ def _repair_flutter() -> Probe:
     return _after_install("flutter", _probe_flutter)
 
 
+def _flutter_sdk_version() -> str | None:
+    """The installed Flutter SDK's version, from its machine-readable report."""
+    result = _run(["flutter", "--version", "--machine"], timeout=120)
+    if result.returncode != 0:
+        return None
+    try:
+        report = json.loads(result.stdout)
+    except json.JSONDecodeError:
+        return None
+    version = report.get("frameworkVersion") if isinstance(report, dict) else None
+    return version if isinstance(version, str) and version else None
+
+
 def _probe_flutter_deps() -> Probe:
-    if (ROOT / "mobile" / ".dart_tool" / "package_config.json").is_file():
-        return Probe(True, "packages resolved")
-    return Probe(False, "mobile packages are not resolved")
+    """Resolved by THIS Flutter SDK, since the lock and pubspec last changed.
+
+    Anything else is a resolve `flutter test` would redo on its own, and that
+    resolve ignores the lock: it rewrites pubspec.lock to fit the local SDK.
+    Flutter stamps `.dart_tool/version` with the SDK version on every resolve.
+    """
+    tool = MOBILE_DIR / ".dart_tool"
+    stamp = tool / "version"
+    if not (tool / "package_config.json").is_file() or not stamp.is_file():
+        return Probe(False, "mobile packages are not resolved")
+    sdk = _flutter_sdk_version()
+    if sdk is None:
+        return Probe(False, "the Flutter SDK did not report its version")
+    resolved_by = stamp.read_text(encoding="utf-8").strip()
+    if resolved_by != sdk:
+        return Probe(False, f"packages were resolved by Flutter {resolved_by}, not {sdk}")
+    resolved_at = stamp.stat().st_mtime
+    for source in ("pubspec.lock", "pubspec.yaml"):
+        path = MOBILE_DIR / source
+        if path.is_file() and path.stat().st_mtime > resolved_at:
+            return Probe(False, f"{source} changed after the packages were resolved")
+    return Probe(True, f"packages resolved from the lock by Flutter {sdk}")
 
 
 def _repair_flutter_deps() -> Probe:
-    print("    -> flutter pub get")
+    print("    -> flutter pub get --enforce-lockfile")
     env = dict(os.environ)
     env["NO_PROXY"] = "pub.dev,*.pub.dev"
     env["no_proxy"] = "pub.dev,*.pub.dev"
-    if _stream(["flutter", "pub", "get"], cwd=ROOT / "mobile", env=env, timeout=900):
-        return Probe(False, "flutter pub get failed")
+    if _stream(
+        ["flutter", "pub", "get", "--enforce-lockfile"], cwd=MOBILE_DIR, env=env, timeout=900
+    ):
+        sdk = _flutter_sdk_version() or "unknown"
+        return Probe(
+            False,
+            f"Flutter {sdk} cannot install the packages mobile/pubspec.lock names -- the "
+            "lock was most likely resolved on a newer Flutter. Upgrade Flutter "
+            "(flutter upgrade) rather than letting pub rewrite the committed lock",
+        )
     return _probe_flutter_deps()
 
 

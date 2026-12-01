@@ -324,6 +324,11 @@ flutter-analyze: ## Run Dart static analysis.
 # streams to the terminal; the others buffer to per-track logs printed below it.
 # Every track always runs to completion — a red track never kills a sibling
 # mid-wipe — and any red track fails the bar with exit 2.
+#
+# The bar's own up-front check runs in the tracks' lane too. Left to inherit a
+# caller's LANE, it proves that lane's dev graph while every track then reads
+# the canonical one.
+test audit: export ONDOWAY_LANE :=
 test: ## THE definitive suite: Python, Flutter, browser, tour, live-provider, and cloud parity — five concurrent tracks.
 	@$(PREFLIGHT) --label test $(PRE_FULL_SUITE)
 	@find tests src -name __pycache__ -exec rm -rf {} + 2>/dev/null || true
@@ -699,9 +704,13 @@ flutter-device-profile: ## Run on a physical device in PROFILE mode (AOT, no JIT
 	@$(PREFLIGHT) --label flutter-device-profile $(PRE_FLUTTER) xcode cocoapods
 	cd mobile && flutter run --profile --dart-define=API_BASE_URL=https://ondoway.com/api/v1
 
-flutter-pub-get: ## Resolve Flutter dependencies.
+# Installs exactly what the committed pubspec.lock names, or fails. A Flutter SDK
+# older than the one the lock was resolved on cannot satisfy it, and a plain
+# `pub get` would quietly downgrade the lock to fit. Changing a dependency is
+# `flutter pub add` / `flutter pub upgrade`, run on purpose.
+flutter-pub-get: ## Install the Flutter packages the committed lock names.
 	@$(PREFLIGHT) --label flutter-pub-get flutter
-	cd mobile && NO_PROXY=pub.dev,*.pub.dev no_proxy=pub.dev,*.pub.dev flutter pub get
+	cd mobile && NO_PROXY=pub.dev,*.pub.dev no_proxy=pub.dev,*.pub.dev flutter pub get --enforce-lockfile
 
 flutter-clean: ## Clean Flutter build artifacts and resolve dependencies.
 	@$(PREFLIGHT) --label flutter-clean flutter

@@ -426,9 +426,13 @@ run_once() {
   # operation here. They are not skipped: the VM pass below runs them on the
   # native engine, and both passes must be green. mobile/dart_test.yaml declares
   # the tag and describes exactly this pair.
+  #
+  # --no-pub on both passes: `flutter test` otherwise resolves packages itself,
+  # ignoring pubspec.lock, and rewrites the committed lock to fit the local SDK.
+  # The flutter-deps preflight is the only resolve, and it honours the lock.
   ( cd "$MOBILE_DIR" \
       && NO_PROXY=pub.dev,*.pub.dev no_proxy=pub.dev,*.pub.dev \
-         flutter test --platform chrome --exclude-tags vm >"$LOG" 2>&1 ) &
+         flutter test --no-pub --platform chrome --exclude-tags vm >"$LOG" 2>&1 ) &
   fpid=$!
 
   # Let the run exit on its own. The runner this replaced killed the tree the instant the
@@ -553,8 +557,7 @@ fi
 # The spread is real and it is the dartdevc compile. `--tags vm` does not select 18
 # tests cheaply: it LOADS all 46 files under mobile/test and compiles every one for
 # the tester engine before filtering by tag. When that compile is cached the pass is
-# under a minute; when `flutter pub get` re-resolves and invalidates it — which it
-# does whenever pubspec.yaml is newer than pubspec.lock — the same pass is five and
+# under a minute; when a package resolve invalidates it, the same pass is five and
 # a half minutes. Neither end is the norm; the range is the fact.
 #
 # So 900s: worst observed green (342s) with 2.6x in hand for a loaded machine. The
@@ -566,7 +569,7 @@ VM_DEADLINE_SECONDS="${FLUTTER_VM_DEADLINE:-900}"
 echo ">> running VM-tagged tests (flutter test --platform tester --tags vm)" >&2
 ( cd "$MOBILE_DIR" \
     && NO_PROXY=pub.dev,*.pub.dev no_proxy=pub.dev,*.pub.dev \
-       flutter test --platform tester --tags vm ) &
+       flutter test --no-pub --platform tester --tags vm ) &
 vm_pid=$!
 vm_waited=0
 while kill -0 "$vm_pid" 2>/dev/null; do
