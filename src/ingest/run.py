@@ -151,6 +151,9 @@ REASK_RATES: tuple[float, ...] = (
 #: each stop runs are the first N of PLAN — P3's stage includes the omission
 #: check, and P3's own plan carries the author's restate row.
 STOP_AFTER_ROWS: dict[str, int] = {
+    # P2 alone over frozen P1 claims: the production-model check of the P2 re-ask fix
+    # (Docs/ingestion/2026-11-30-story-richness-plan.md), with no P3 judge spend.
+    "P2": len(P1_PLAN) + len(P2_PLAN),
     "P3": len(P1_PLAN) + len(P2_PLAN) + len(P3_PLAN) + len(OMISSIONS_PLAN),
 }
 
@@ -1600,6 +1603,8 @@ class _Run:
         pois = load_pois(self.data_root, self.job.city)
         claims = self.p1(units)
         stories = self.p2(units, claims, pois)
+        if stop_after == "P2":
+            return True
         stories, judged = self.p3(units, claims, stories, pois)
         if stop_after == "P3":
             return True

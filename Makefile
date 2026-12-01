@@ -102,7 +102,7 @@ LINT_PATHS := src/ tests/ scripts/dev_env.py scripts/ensure_dev_data.py \
 	scripts/tour_batch_candidate.py scripts/score_saved_tours.py \
 	scripts/score_gold_text.py scripts/human_reference_tours.py \
 	scripts/ingest_calibrate.py scripts/claim_conflicts.py scripts/ingest_job.py \
-	scripts/ingest_batch.py scripts/ingest_rejudge.py scripts/ingest_p1probe.py scripts/ingest_same_probe.py scripts/ingest_lift_report.py scripts/ingest_address_report.py scripts/ingest_merge_replay.py scripts/ingest_validate.py scripts/ingest_corpus_compare.py scripts/ingest_offline.py \
+	scripts/ingest_batch.py scripts/ingest_rejudge.py scripts/ingest_p1probe.py scripts/ingest_same_probe.py scripts/ingest_lift_report.py scripts/ingest_address_report.py scripts/ingest_merge_replay.py scripts/ingest_validate.py scripts/ingest_corpus_compare.py scripts/ingest_offline.py scripts/ingest_richness.py \
 	scripts/tour_golden_diff.py scripts/b8_dedup_report.py scripts/poi_visit_duration.py \
 	scripts/poi_opening_hours.py scripts/poi_place_category.py \
 	scripts/poi_body_places.py scripts/poi_place_judgements.py \
@@ -431,6 +431,31 @@ ingest-offline-score: ## Grade a P1 answer file with the pipeline's own parse + 
 	@test -n "$(BOOK_DIR)" -a -n "$(CHUNK)" -a -n "$(ANSWER)" -a -n "$(OUT)" || { echo "ERROR: BOOK_DIR, CHUNK, ANSWER and OUT are required." >&2; exit 2; }
 	@$(PREFLIGHT) --label ingest-offline-score $(PRE_PY)
 	@$(LOCAL_EXEC) uv run python -m scripts.ingest_offline score --book-dir "$(BOOK_DIR)" --chunk "$(CHUNK)" --answer "$(ANSWER)" --out "$(OUT)"
+
+ingest-offline-render-group: ## Write the P2 grouping prompt for one unit of a stopped job, over its frozen P1 claims ($0, no credentials, no model). TEMPLATE= a candidate with {tie_break}/{places}/{claims}; absent = production. Usage: make ingest-offline-render-group JOB_DIR=<data root>/<city>/jobs/<id> UNIT=<unit key> POIS=<poi-raw.json> OUT=<file> [TEMPLATE=<file>]
+	@test -n "$(JOB_DIR)" -a -n "$(UNIT)" -a -n "$(POIS)" -a -n "$(OUT)" || { echo "ERROR: JOB_DIR, UNIT, POIS and OUT are required." >&2; exit 2; }
+	@$(PREFLIGHT) --label ingest-offline-render-group $(PRE_PY)
+	@$(LOCAL_EXEC) uv run python -m scripts.ingest_offline render-group --job-dir "$(JOB_DIR)" --unit "$(UNIT)" --pois "$(POIS)" --out "$(OUT)" $(if $(TEMPLATE),--template "$(TEMPLATE)")
+
+ingest-offline-score-group: ## Grade a P2 grouping answer with group() itself: refusal, second-failure pruning, place resolution, stories per place ($0, no credentials). Usage: make ingest-offline-score-group JOB_DIR=<data root>/<city>/jobs/<id> UNIT=<unit key> POIS=<poi-raw.json> ANSWER=<file> OUT=<file>
+	@test -n "$(JOB_DIR)" -a -n "$(UNIT)" -a -n "$(POIS)" -a -n "$(ANSWER)" -a -n "$(OUT)" || { echo "ERROR: JOB_DIR, UNIT, POIS, ANSWER and OUT are required." >&2; exit 2; }
+	@$(PREFLIGHT) --label ingest-offline-score-group $(PRE_PY)
+	@$(LOCAL_EXEC) uv run python -m scripts.ingest_offline score-group --job-dir "$(JOB_DIR)" --unit "$(UNIT)" --pois "$(POIS)" --answer "$(ANSWER)" --out "$(OUT)"
+
+ingest-richness-build: ## Story-richness test: write the pipeline and book narrate prompts for one book's frozen stops (scripts/ingest_richness_stops.json) from a stopped job's P3 ($0, no credentials, no model). OUT must be under data-ingest/ (book text; the repo is public). MATCH_WORDS=<pipeline answers.json> writes length-matched book prompts to book_matched/ instead. Usage: make ingest-richness-build JOB_DIR=<data root>/<city>/jobs/<id> BOOK=moon|bigonion OUT=data-ingest/richness/<run> [MATCH_WORDS=<file>]
+	@test -n "$(JOB_DIR)" -a -n "$(BOOK)" -a -n "$(OUT)" || { echo "ERROR: JOB_DIR, BOOK and OUT are required." >&2; exit 2; }
+	@$(PREFLIGHT) --label ingest-richness-build $(PRE_PY)
+	@$(LOCAL_EXEC) uv run python -m scripts.ingest_richness build --job-dir "$(JOB_DIR)" --book "$(BOOK)" --out "$(OUT)" $(if $(MATCH_WORDS),--match-words "$(MATCH_WORDS)")
+
+ingest-richness-pair: ## Story-richness test: two narration files ({stop: text}) -> a blind X/Y packet and its key, seeded ($0). Usage: make ingest-richness-pair A=<name>=<file> B=<name>=<file> SEED=<int> OUT=data-ingest/richness/<run>/packet.json
+	@test -n "$(A)" -a -n "$(B)" -a -n "$(SEED)" -a -n "$(OUT)" || { echo "ERROR: A, B, SEED and OUT are required." >&2; exit 2; }
+	@$(PREFLIGHT) --label ingest-richness-pair $(PRE_PY)
+	@$(LOCAL_EXEC) uv run python -m scripts.ingest_richness pair --side "$(A)" --side "$(B)" --seed "$(SEED)" --out "$(OUT)"
+
+ingest-richness-tally: ## Story-richness test: votes per side and per-stop majorities from a packet key and judges' rulings ($0). Usage: make ingest-richness-tally KEY=<packet>.key.json RULINGS="opus=<f> sonnet=<f> fable=<f>" OUT=<file>
+	@test -n "$(KEY)" -a -n "$(RULINGS)" -a -n "$(OUT)" || { echo "ERROR: KEY, RULINGS and OUT are required." >&2; exit 2; }
+	@$(PREFLIGHT) --label ingest-richness-tally $(PRE_PY)
+	@$(LOCAL_EXEC) uv run python -m scripts.ingest_richness tally --key "$(KEY)" $(foreach r,$(RULINGS),--ruling "$(r)") --out "$(OUT)"
 
 ingest-batch: ## Recover a finished Batch API round ($0): per-request stop reason, tokens, priced cost, parsed claim count (ARGS=--text-tokens splits text from thinking); or per-phase usage for a whole job. Usage: make ingest-batch BATCH=msgbatch_... | JOB_LOG=data-ingest/<city>/jobs/<id>.jsonl
 	@test -n "$(BATCH)$(JOB_LOG)" || { echo "ERROR: BATCH (a msgbatch_... id) or JOB_LOG (a job JSONL) is required." >&2; exit 2; }

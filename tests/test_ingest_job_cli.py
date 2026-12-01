@@ -676,6 +676,27 @@ def test_stop_after_p3_runs_only_p1_to_p3_prices_only_them_and_writes_no_beat(
     assert (job_dir / "P3.json").is_file() and not (job_dir / "P4.json").exists()
 
 
+def test_stop_after_p2_runs_only_p1_and_p2_and_prices_only_them(tmp_path, monkeypatch, capsys):
+    """Confirming the P2 re-ask fix on the production model (2026-11-30) needs P2 alone over
+    frozen P1 claims: `--stop-after P2` ends the job after P2 with status `stopped`, calls no
+    P3 judge, keeps P2's output, and prints P1-P2's own price.
+    [undo: drop "P2" from STOP_AFTER_ROWS or its early return -> RED]"""
+    ws = _mock_env(tmp_path, monkeypatch)
+
+    rc = ingest_job.main([*ws["argv"], "--stop-after", "P2", "--yes"])
+
+    out = capsys.readouterr().out
+    assert rc == 0, out
+    assert "summary: status=stopped" in out
+    stop_line = next(line for line in out.splitlines() if line.startswith("stop-after P2:"))
+    assert float(stop_line.split("projected=$")[1].split()[0]) > 0
+    calls_line = next(line for line in out.splitlines() if line.startswith("calls:"))
+    assert calls_line.split("P3 est=")[1].split("act=")[1].split()[0] == "0", calls_line
+    city_dir = ws["data_root"] / script_mod.CITY
+    (job_dir,) = [p for p in (city_dir / "jobs").iterdir() if p.is_dir()]
+    assert (job_dir / "P2.json").is_file() and not (job_dir / "P3.json").exists()
+
+
 def test_the_summary_says_what_became_of_every_story_and_which_rule_stopped_it(tmp_path):
     """Owner, 2026-10-01: "make sure the rules we put in place aren't going to kill a ton
     of good stories". Every story P2 produced ends one of four ways — written, written but
