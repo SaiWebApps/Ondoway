@@ -413,7 +413,7 @@ def _normalize_ws(text: str) -> str:
 def recovered_span(source: dict[str, Any], chunks_root: str | Path) -> str:
     """The whitespace-normalized verbatim span a committed source dict points
     at, recovered through its chunk under `chunks_root` — for the offline tools
-    (claim_conflicts, lift_report, merge_offline, rejudge) and the run-time
+    (claim_conflicts, lift_report, rejudge) and the run-time
     rerun that read beats.json back, where the span is no longer stored. A dict
     that still carries a non-empty `span` (an in-process record) is taken as-is.
 

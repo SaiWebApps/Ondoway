@@ -14,9 +14,8 @@ what those modules deliberately left to the runner.
   rights basis; the manifest's `publisher` (every one has it) feeds the
   leak gate through `narrate.publishers_from_manifest`. A url source is
   refused here with a clear reason: no pinned-revision reader exists yet.
-  The city's beats file must be new-shape (or absent): a legacy file
-  cannot take a new-shape record, and the validator would refuse the
-  mixed file at P7 anyway, so the job stops before any call. Before P1
+  The city's files are read here (`city_files.load`) so an unreadable one
+  stops the job before any call. Before P1
   the cost estimate — `P1_PLAN`…`P6_PLAN` over the unit texts, a
   projection; `cap_bound_usd` bounds every planned call, but not the
   re-narrations ADR-0005's hold defaults add (one P4, and P5, per held
@@ -35,8 +34,9 @@ what those modules deliberately left to the runner.
   narration held at P4, or still held after P5, gets one more try
   (ADR-0005); one still held after that is left out: never merged,
   written only as its own beat flagged held, which the export skips.
-- P6 merge per story against the beats already at its place in the
-  city's file: no beat there → the story is new without a merge call
+- P6 merge per story against the engine's own stories already at its
+  place (the city's other stories carry no fact list to merge into):
+  none there → the story is new without a merge call
   (logged `merge_skipped`); a held outcome → a D13 queue item, nothing
   applied, and after the reruns its ADR-0005 default: written as its own
   beat, re-narrated, or left out, recorded on the item; otherwise
@@ -49,9 +49,11 @@ what those modules deliberately left to the runner.
   narrated again (P4/P5); left below its arc minimum it is a merge queue
   item instead, and with nothing left it writes no beat (`merge_absorbed`). A story at a new place
   (`story.new_poi`) and a narration P5 held both become queue items too.
-- P7 commit through the slice-1 validator with the chunks root (the
-  chunk dir's parent), via `scripts.beats_io.commit`; nothing reaches
-  disk otherwise, and the book log records the chunk.
+- P7 checks the engine's records with its own validator against the chunks
+  root (the chunk dir's parent), then `city_files.commit` writes each unheld
+  story into the city's story file in the format every other tool reads
+  (the story checker runs there too) and the full records beside it;
+  nothing reaches disk otherwise, and the book log records the chunk.
 
 A `UnitHeld` from any phase drops that unit (or that story) with the
 phase's own `unit_held`/`beat_held` event as the log line; every other
@@ -68,8 +70,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from scripts import beats_io
-from src.ingest import judge_claims, judge_narration, llm, merge, model, narrate
+from src.ingest import city_files, judge_claims, judge_narration, llm, merge, model, narrate
 from src.ingest.decompose import P1_MAX_TOKENS, P1_PLAN, ClaimDraft, UnitHeld, decompose
 from src.ingest.group import P2_MAX_TOKENS, P2_PLAN, Enrichment, Story, group
 from src.ingest.jobs import IngestJob, IngestJobStore
@@ -465,20 +466,11 @@ def intake(job: IngestJob) -> tuple[list[Unit], dict[str, Any]]:
     return units, manifest
 
 
-def load_beats(beats_path: Path) -> tuple[list[dict[str, Any]], list[model.Beat]]:
-    """The city's new-shape records as read, and as beats; both [] when
-    the file does not exist. A file holding any legacy-shape record
-    refuses the job (JobRefused)."""
-    if not beats_path.is_file():
-        return [], []
-    records = json.loads(beats_path.read_text(encoding="utf-8"))
-    legacy = [r for r in records if not ("claims" in r and "narration" in r)]
-    if legacy:
-        raise JobRefused(
-            f"{beats_path} holds {len(legacy)} legacy-shape record(s); a new-shape record "
-            "cannot join a legacy file and the validator would refuse the mixed file "
-            "(the slice-10 swap re-homes the city first)"
-        )
+def load_beats(city_dir: Path) -> tuple[list[dict[str, Any]], list[model.Beat]]:
+    """The engine's own records still in force for the city, as read and as
+    beats; both [] when it has none. The city's other stories are not
+    among them."""
+    records = city_files.load(city_dir).engine_records
     return records, [model.Beat.model_validate(r) for r in records]
 
 
@@ -762,7 +754,7 @@ class _Run:
         saved = self.output("P0")
         if saved is None:
             units, manifest = intake(self.job)
-            load_beats(self.beats_path)  # the shape gate, before any call
+            load_beats(self.city_dir)  # an unreadable city file stops the job before any call
             publishers = narrate.publishers_from_manifest(manifest)
             chunks_root = Path(self.job.source.chunk_dir or "").parent
             self.arm(units)
@@ -1238,7 +1230,7 @@ class _Run:
         saved = self.output("P6")
         if saved is not None:
             return saved["records"], saved["per_unit"]
-        raw, existing = load_beats(self.beats_path)
+        raw, existing = load_beats(self.city_dir)
         raw_by_id = {r["beat_id"]: r for r in raw}
         new_records: list[model.Beat] = []
         rerun: list[str] = []
@@ -1520,11 +1512,7 @@ class _Run:
                 return {}
             failing.setdefault(label, []).append(error)
         ids = {r.get("beat_id") for r in raw}
-        on_disk = (
-            {r.get("beat_id") for r in json.loads(self.beats_path.read_text(encoding="utf-8"))}
-            if self.beats_path.is_file()
-            else set()
-        )
+        on_disk = {r.get("beat_id") for r in load_beats(self.city_dir)[0]}
         if not set(failing) <= ids or set(failing) & on_disk:
             return {}
         return failing
@@ -1587,10 +1575,7 @@ class _Run:
                 "chunks_processed": list(per_unit.values()),
             }
         )
-        beats_io.commit(
-            raw, log, beats_path=self.beats_path, log_path=self.log_path,
-            chunks_root=chunks_root,
-        )
+        city_files.commit(self.city_dir, raw, log, chunks_root)
         records_by_id = {r.get("beat_id"): r for r in records}
         for beat_id, beat_errors in held.items():
             self._queue_held_at_commit(records_by_id[beat_id], beat_errors)

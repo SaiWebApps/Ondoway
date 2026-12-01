@@ -21,7 +21,7 @@ import shutil
 from pathlib import Path
 from typing import Any
 
-from src.ingest import gates, judge_claims, judge_narration, llm, model, narrate
+from src.ingest import city_files, gates, judge_claims, judge_narration, llm, model, narrate
 from src.ingest import unit as unit_mod
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -294,9 +294,21 @@ def folding_records() -> list[dict]:
 
 
 def seed_beats(data_root: Path, records: list[dict]) -> Path:
-    path = data_root / CITY / "beats.json"
-    path.write_text(json.dumps(records, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
-    return path
+    """The engine's stories already in the city, written the way the engine
+    writes them: as stories in the city's story file, with their full records
+    in the fact list beside it. Needs `chunk_dir` made first (the story
+    checker reads the book text). Returns the story file's path."""
+    city_dir = data_root / CITY
+    city_files.commit(
+        city_dir, records, {"city": CITY, "books_processed": []},
+        data_root.parent / "Books" / CITY,
+    )
+    return city_dir / city_files.BEATS_FILE
+
+
+def engine_records(data_root: Path) -> list[dict]:
+    """The engine's records for the city, as a job leaves them on disk."""
+    return city_files.load(data_root / CITY).engine_records
 
 
 def chunk_dir(root: Path, *, publisher: str | None = PUBLISHER) -> Path:

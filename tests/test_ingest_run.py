@@ -103,8 +103,7 @@ def test_job_runs_p0_to_p7_on_the_mock_and_commits_a_valid_file(tmp_path):
     assert "merge_skipped" in logged
     assert "beat_held" not in logged
 
-    beats_path = data_root / script_mod.CITY / "beats.json"
-    records = json.loads(beats_path.read_text(encoding="utf-8"))
+    records = script_mod.engine_records(data_root)
     assert [r["beat_id"] for r in records] == [script_mod.BEAT_ID]
     beat = records[0]
     assert beat["city_name"] == script_mod.CITY
@@ -229,7 +228,7 @@ def test_each_phase_output_lands_before_the_next_and_a_job_resumes_where_it_died
     assert [e.message for e in snap.events if e.kind == "phase"] == [
         "P0", "P1", "P2", "P3", "P4", "P5", "P6", "P7"
     ]
-    records = json.loads((data_root / script_mod.CITY / "beats.json").read_text(encoding="utf-8"))
+    records = script_mod.engine_records(data_root)
     assert [r["beat_id"] for r in records] == [script_mod.BEAT_ID]
     assert model.validate(records, chunks_root=chunks.parent) == []
 
@@ -304,7 +303,7 @@ def test_an_omission_finding_adds_claims_for_the_omitted_facts_and_keeps_the_fir
     assert judge_claims.judge_custom_id(unit, "c04", 1) in judged_ids
     assert store.phase_output(job.id, "P3")["reasked_units"] == [unit.key]
 
-    records = json.loads((data_root / script_mod.CITY / "beats.json").read_text(encoding="utf-8"))
+    records = script_mod.engine_records(data_root)
     assert [r["beat_id"] for r in records] == [script_mod.BEAT_ID, script_mod.TICKET_BEAT_ID]
     assert [c["text"] for c in records[0]["claims"]] == first
     assert [(c["claim_id"], c["text"]) for c in records[1]["claims"]] == [
@@ -338,7 +337,7 @@ def test_an_omission_reask_that_fails_keeps_the_first_pass(tmp_path):
 
     snap = store.snapshot(job.id)
     assert snap.status == "committed", snap.error
-    records = json.loads((data_root / script_mod.CITY / "beats.json").read_text(encoding="utf-8"))
+    records = script_mod.engine_records(data_root)
     assert [r["beat_id"] for r in records] == [script_mod.BEAT_ID]
     assert [c["text"] for c in records[0]["claims"]] == [c["text"] for c in script_mod.CLAIMS]
 
@@ -463,7 +462,7 @@ def test_a_covered_claim_is_recorded_in_p6_and_the_book_log(tmp_path):
     would be refused), and its beat is narrated over what it kept."""
     chunks = script_mod.chunk_dir(tmp_path)
     data_root = script_mod.data_dir(tmp_path)
-    beats_path = script_mod.seed_beats(data_root, script_mod.folding_records())
+    script_mod.seed_beats(data_root, script_mod.folding_records())
     store = jobs.IngestJobStore()
     job = _book_job(store, chunks)
     _events, sink = _sink_and_events()
@@ -502,7 +501,7 @@ def test_a_covered_claim_is_recorded_in_p6_and_the_book_log(tmp_path):
     log = json.loads((data_root / script_mod.CITY / "book-log.json").read_text(encoding="utf-8"))
     [entry] = log["books_processed"][-1]["chunks_processed"]
     assert entry["covered"] == covered
-    records = json.loads(beats_path.read_text(encoding="utf-8"))
+    records = script_mod.engine_records(data_root)
     own = records[2]
     assert [c["text"] for c in own["claims"]] == remainder  # the absorbed claim is not written
     assert records[:2] == script_mod.folding_records()  # nothing changed in the sidebar
@@ -519,7 +518,7 @@ def test_a_covered_fold_is_refused_when_it_would_orphan_the_remainder(tmp_path):
     the beat, against a fact lost to a queue nobody applies."""
     chunks = script_mod.chunk_dir(tmp_path)
     data_root = script_mod.data_dir(tmp_path)
-    beats_path = script_mod.seed_beats(data_root, script_mod.existing_records())
+    script_mod.seed_beats(data_root, script_mod.existing_records())
     store = jobs.IngestJobStore()
     job = _book_job(store, chunks)
     _events, sink = _sink_and_events()
@@ -546,7 +545,7 @@ def test_a_covered_fold_is_refused_when_it_would_orphan_the_remainder(tmp_path):
 
     snap = store.snapshot(job.id)
     assert snap.status == "committed", snap.error
-    records = json.loads(beats_path.read_text(encoding="utf-8"))
+    records = script_mod.engine_records(data_root)
     own_id = f"{script_mod.CITY}/{model.slug(script_mod.PLACE)}/{model.slug(title)}"
     assert [r["beat_id"] for r in records] == [
         script_mod.ORIGINS_ID, script_mod.VISITING_ID, own_id
@@ -573,7 +572,7 @@ def test_ids_in_rerun_get_p4_and_p5_again_before_p7(tmp_path):
     validator is clean."""
     chunks = script_mod.chunk_dir(tmp_path)
     data_root = script_mod.data_dir(tmp_path)
-    beats_path = script_mod.seed_beats(data_root, script_mod.folding_records())
+    script_mod.seed_beats(data_root, script_mod.folding_records())
     store = jobs.IngestJobStore()
     job = _book_job(store, chunks)
     unit = script_mod.unit(chunks)
@@ -617,7 +616,7 @@ def test_ids_in_rerun_get_p4_and_p5_again_before_p7(tmp_path):
     assert [c for c in recorder.calls if c[1] == "P4"].count(("author", "P4")) == 3
     assert store.undecided(script_mod.CITY) == []
 
-    records = json.loads(beats_path.read_text(encoding="utf-8"))
+    records = script_mod.engine_records(data_root)
     assert [r["beat_id"] for r in records] == [
         script_mod.VISITING_ID, script_mod.COMPLETION_ID, script_mod.BEAT_ID
     ]
@@ -773,9 +772,7 @@ def test_one_failing_item_never_ends_the_job(tmp_path, case):
         # The hold came from P6's re-narration, not first-pass P4/P5, and the
         # merged beat that could not be re-narrated stays exactly as it was.
         assert "rerun" in [e.message for e in snap.events]
-        records = json.loads(
-            (data_root / script_mod.CITY / "beats.json").read_text(encoding="utf-8")
-        )
+        records = script_mod.engine_records(data_root)
         # The beat that could not be re-narrated is kept exactly as it was;
         # the story's own beat (its unmatched claims) is still written.
         assert records[:2] == script_mod.folding_records()
@@ -1054,7 +1051,7 @@ def test_a_new_storys_beat_holds_only_its_unmatched_claims_renarrated(tmp_path):
     carries both sources. Nothing is queued."""
     chunks = script_mod.chunk_dir(tmp_path)
     data_root = script_mod.data_dir(tmp_path)
-    beats_path = script_mod.seed_beats(data_root, script_mod.folding_records())
+    script_mod.seed_beats(data_root, script_mod.folding_records())
     store = jobs.IngestJobStore()
     job = _book_job(store, chunks)
     unit = script_mod.unit(chunks)
@@ -1087,7 +1084,7 @@ def test_a_new_storys_beat_holds_only_its_unmatched_claims_renarrated(tmp_path):
         ("merge_judge", "P6"), ("author", "P4"), ("narration_judge", "P5")
     ]
     assert store.undecided(script_mod.CITY) == []
-    records = json.loads(beats_path.read_text(encoding="utf-8"))
+    records = script_mod.engine_records(data_root)
     assert [r["beat_id"] for r in records] == [
         script_mod.VISITING_ID, script_mod.COMPLETION_ID, script_mod.BEAT_ID
     ]
@@ -1122,7 +1119,7 @@ def test_a_new_story_too_small_after_folding_is_queued_and_a_fully_folded_one_va
         root.mkdir()
         chunks = script_mod.chunk_dir(root)
         data_root = script_mod.data_dir(root)
-        beats_path = script_mod.seed_beats(data_root, script_mod.existing_records())
+        script_mod.seed_beats(data_root, script_mod.existing_records())
         store = jobs.IngestJobStore()
         job = _book_job(store, chunks)
         _events, sink = _sink_and_events()
@@ -1130,7 +1127,7 @@ def test_a_new_story_too_small_after_folding_is_queued_and_a_fully_folded_one_va
         scripted["answers"]["merge_judge"] = [script_mod.merge_answer("new", "", verdicts)]
         client = llm.MockClient(sink, **scripted)
         run.run_job(job.id, store, client, data_root=data_root)
-        records = json.loads(beats_path.read_text(encoding="utf-8"))
+        records = script_mod.engine_records(data_root)
         assert model.validate(records, chunks_root=chunks.parent) == []
         return store.snapshot(job.id), store, records, client
 
@@ -1178,7 +1175,7 @@ def test_a_fold_dropped_by_a_held_rerun_is_queued_with_the_incoming_claim(tmp_pa
     (the two unmatched claims, re-narrated) is still written."""
     chunks = script_mod.chunk_dir(tmp_path)
     data_root = script_mod.data_dir(tmp_path)
-    beats_path = script_mod.seed_beats(data_root, script_mod.folding_records())
+    script_mod.seed_beats(data_root, script_mod.folding_records())
     store = jobs.IngestJobStore()
     job = _book_job(store, chunks)
     unit = script_mod.unit(chunks)
@@ -1216,7 +1213,7 @@ def test_a_fold_dropped_by_a_held_rerun_is_queued_with_the_incoming_claim(tmp_pa
     assert [e.data for e in snap.events if e.message == "rerun_reverted"] == [
         {"beat_ids": [script_mod.COMPLETION_ID]}
     ]
-    records = json.loads(beats_path.read_text(encoding="utf-8"))
+    records = script_mod.engine_records(data_root)
     assert records[:2] == script_mod.folding_records()
     assert [c["claim_id"] for c in records[2]["claims"]] == ["c01", "c02"]
     items = store.undecided(script_mod.CITY)
@@ -1248,7 +1245,7 @@ def test_a_new_place_holds_its_beat_and_queues_it(tmp_path):
     assert ("merge_judge", "P6") not in client.calls
     assert "place_unresolved" in [e.message for e in snap.events if e.kind == "info"]
 
-    records = json.loads((data_root / script_mod.CITY / "beats.json").read_text(encoding="utf-8"))
+    records = script_mod.engine_records(data_root)
     assert [r["beat_id"] for r in records] == [
         f"{script_mod.CITY}/guggenheim-museum/{script_mod.STORY_SLUG}"
     ]
@@ -1297,7 +1294,7 @@ def test_a_narration_still_refused_after_the_revise_is_held_and_queued(tmp_path)
     held = [e.data for e in snap.events if e.message == "beat_held"]
     assert [h["phase"] for h in held] == ["P5"]
 
-    records = json.loads((data_root / script_mod.CITY / "beats.json").read_text(encoding="utf-8"))
+    records = script_mod.engine_records(data_root)
     assert [r["beat_id"] for r in records] == [script_mod.BEAT_ID]
     beat = records[0]
     assert beat["narration"]["text"] == revised
@@ -1356,16 +1353,18 @@ def test_a_story_held_at_p4_keeps_its_judged_claims_in_the_queue_item(tmp_path):
     assert all(c.verdict.entailed for c in kept)
 
 
-def test_p0_refuses_a_legacy_file_and_a_url_source_before_any_call(tmp_path):
-    """P0's gates stop a job before a token is counted: a city whose
-    beats file is still legacy-shape cannot take a new-shape record (the
-    validator would refuse the mixed file at P7, so nothing is spent
-    getting there), and a url source has no reader yet. Both end the job
-    in `error` with the reason, no estimate printed, no call made."""
+def test_p0_refuses_a_url_source_and_keeps_a_citys_existing_stories(tmp_path):
+    """A url source has no reader yet: the job ends in `error` with the
+    reason, no estimate printed, no call made. A city whose story file
+    already holds ordinary stories takes the job, and keeps those stories
+    exactly as they were."""
     chunks = script_mod.chunk_dir(tmp_path)
     data_root = script_mod.data_dir(tmp_path)
-    legacy = [{"beat_id": "new_york/x/y", "script_body": "old", "poi_name": "X"}]
-    script_mod.seed_beats(data_root, legacy)
+    existing = json.loads(
+        (script_mod.REPO_ROOT / "data" / script_mod.CITY / "beats.json").read_text("utf-8")
+    )[:1]
+    story_file = data_root / script_mod.CITY / "beats.json"
+    story_file.write_text(json.dumps(existing), encoding="utf-8")
     store = jobs.IngestJobStore()
     unit = script_mod.unit(chunks)
     _events, sink = _sink_and_events()
@@ -1374,10 +1373,10 @@ def test_p0_refuses_a_legacy_file_and_a_url_source_before_any_call(tmp_path):
     client = llm.MockClient(sink, **script_mod.script(unit))
     run.run_job(job.id, store, client, data_root=data_root)
     snap = store.snapshot(job.id)
-    assert snap.status == "error"
-    assert "legacy-shape" in (snap.error or "")
-    assert client.calls == [] and client.count_calls == []
-    assert [e.kind for e in snap.events] == ["error"]
+    assert snap.status == "committed", snap.error
+    rows = json.loads(story_file.read_text(encoding="utf-8"))
+    assert rows[0] == existing[0]
+    assert [r["beat_id"] for r in script_mod.engine_records(data_root)] == [script_mod.BEAT_ID]
 
     url_job = store.create(
         city=script_mod.CITY, source={"kind": "url", "url": "https://en.wikipedia.org/wiki/X"},
@@ -1798,7 +1797,7 @@ def _finished_job_then_p7_with(tmp_path, extra_records: list[dict], on_disk=()):
     store.set_phase(second.id, "P6", p6)
     run.run_job(second.id, store, llm.MockClient(sink), data_root=data_root)
     beats_path = data_root / script_mod.CITY / "beats.json"
-    written = json.loads(beats_path.read_text(encoding="utf-8")) if beats_path.is_file() else None
+    written = script_mod.engine_records(data_root) if beats_path.is_file() else None
     return store, store.snapshot(second.id), written, chunks
 
 
@@ -1956,7 +1955,7 @@ def test_a_covered_claim_is_absorbed_and_its_story_keeps_the_rest(tmp_path):
     the story's own beat is its two unmatched claims, narrated again."""
     chunks = script_mod.chunk_dir(tmp_path)
     data_root = script_mod.data_dir(tmp_path)
-    beats_path = script_mod.seed_beats(data_root, script_mod.folding_records())
+    script_mod.seed_beats(data_root, script_mod.folding_records())
     store = jobs.IngestJobStore()
     job = _book_job(store, chunks)
     unit = script_mod.unit(chunks)
@@ -1986,7 +1985,7 @@ def test_a_covered_claim_is_absorbed_and_its_story_keeps_the_rest(tmp_path):
     snap = store.snapshot(job.id)
     assert snap.status == "committed", snap.error
     assert [e for e in snap.events if e.message in ("rerun", "rerun_reverted")] == []
-    records = json.loads(beats_path.read_text(encoding="utf-8"))
+    records = script_mod.engine_records(data_root)
     assert records[:2] == script_mod.folding_records()
     assert [c["text"] for c in records[2]["claims"]] == remainder
     assert store.undecided(script_mod.CITY) == []
@@ -2009,7 +2008,9 @@ def test_a_held_story_says_which_claims_the_corpus_already_holds(tmp_path):
         script_mod.STORY_SLUG, script_mod.STORY_TITLE, "anecdote",
         [script_mod._lp_claim("c01", script_mod.ADDRESS),
          script_mod._lp_claim("c02", script_mod.HOURS_2023)],
-        script_mod.VISITING_NARRATION,
+        # Its own wording: the story file never holds two stories with one text.
+        "You will find the museum at 1071 Fifth Avenue, at East 89th Street. "
+        "Saturday evenings from five to eight are pay what you wish.",
     )
     script_mod.seed_beats(data_root, [*script_mod.folding_records(), twin])
     store = jobs.IngestJobStore()
@@ -2232,7 +2233,7 @@ def test_a_held_merge_is_written_as_its_own_story_by_default(tmp_path):
 
     snap = store.snapshot(job.id)
     assert snap.status == "committed", snap.error
-    records = json.loads((data_root / script_mod.CITY / "beats.json").read_text(encoding="utf-8"))
+    records = script_mod.engine_records(data_root)
     own_id = f"{script_mod.BEAT_ID}-2"
     assert [r["beat_id"] for r in records] == [
         script_mod.ORIGINS_ID, script_mod.VISITING_ID, own_id
@@ -2256,7 +2257,7 @@ def test_a_held_merge_below_its_arc_minimum_is_left_out_and_recorded(tmp_path):
     out. Mutant: the arc check removed (P7 then refuses the one-claim beat)."""
     chunks = script_mod.chunk_dir(tmp_path)
     data_root = script_mod.data_dir(tmp_path)
-    beats_path = script_mod.seed_beats(data_root, script_mod.existing_records())
+    script_mod.seed_beats(data_root, script_mod.existing_records())
     store = jobs.IngestJobStore()
     job = _book_job(store, chunks)
     _events, sink = _sink_and_events()
@@ -2273,7 +2274,7 @@ def test_a_held_merge_below_its_arc_minimum_is_left_out_and_recorded(tmp_path):
     snap = store.snapshot(job.id)
     assert snap.status == "committed", snap.error
     assert client.calls[-1] == ("merge_judge", "P6")  # nothing re-narrated
-    records = json.loads(beats_path.read_text(encoding="utf-8"))
+    records = script_mod.engine_records(data_root)
     assert [r["beat_id"] for r in records] == [script_mod.ORIGINS_ID, script_mod.VISITING_ID]
     [item] = store.items(script_mod.CITY)
     assert item.default == {"applied": "left_out", "why": "1 claim is below the arc minimum "
@@ -2346,7 +2347,7 @@ def test_a_held_narration_is_narrated_once_more_and_kept_when_it_passes(tmp_path
 
     snap = store.snapshot(job.id)
     assert snap.status == "committed", snap.error
-    records = json.loads((data_root / script_mod.CITY / "beats.json").read_text(encoding="utf-8"))
+    records = script_mod.engine_records(data_root)
     assert [r["beat_id"] for r in records] == [script_mod.BEAT_ID]
     assert records[0]["review"]["held"] is False
     assert model.validate(records, chunks_root=chunks.parent) == []
@@ -2366,7 +2367,7 @@ def test_a_narration_refused_again_is_left_out_of_tours_and_recorded(tmp_path):
 
     snap = store.snapshot(job.id)
     assert snap.status == "committed", snap.error
-    records = json.loads((data_root / script_mod.CITY / "beats.json").read_text(encoding="utf-8"))
+    records = script_mod.engine_records(data_root)
     assert records[0]["review"]["held"] is True
     [item] = store.items(script_mod.CITY)
     assert (item.kind, item.default) == ("narration_held", {"applied": "left_out"})
@@ -2398,7 +2399,7 @@ def test_a_story_held_at_p4_is_narrated_once_more_by_default(tmp_path):
 
     snap = store.snapshot(job.id)
     assert snap.status == "committed", snap.error
-    records = json.loads((data_root / script_mod.CITY / "beats.json").read_text(encoding="utf-8"))
+    records = script_mod.engine_records(data_root)
     assert [r["beat_id"] for r in records] == [script_mod.BEAT_ID]
     assert records[0]["narration"]["text"] == script_mod.NARRATION
     defaults = [e.data for e in snap.events if e.message == "hold_default"]
@@ -2415,14 +2416,14 @@ def test_a_narration_still_held_never_merges_so_left_out_is_true(tmp_path):
     never asked. Mutant: the merge not skipped (the judge is asked)."""
     chunks, data_root, store, job, client = _refused_narration_job(tmp_path, llm.MockClient)
     script_mod.seed_beats(data_root, script_mod.existing_records())
-    before = json.loads((data_root / script_mod.CITY / "beats.json").read_text(encoding="utf-8"))
+    before = script_mod.engine_records(data_root)
 
     run.run_job(job.id, store, client, data_root=data_root)
 
     snap = store.snapshot(job.id)
     assert snap.status == "committed", snap.error
     assert ("merge_judge", "P6") not in client.calls
-    records = json.loads((data_root / script_mod.CITY / "beats.json").read_text(encoding="utf-8"))
+    records = script_mod.engine_records(data_root)
     assert records[:2] == before  # nothing folded into the existing beats
     own = records[2]
     assert own["beat_id"] == f"{script_mod.BEAT_ID}-2"
@@ -2464,7 +2465,7 @@ def test_a_narration_copying_its_chapter_past_every_cited_span_is_refused(tmp_pa
     assert len(refused) == 1
     assert refused[0]["reasons"][0].startswith("lift:")
     assert "from its source passage" in refused[0]["reasons"][0]
-    records = json.loads((data_root / script_mod.CITY / "beats.json").read_text(encoding="utf-8"))
+    records = script_mod.engine_records(data_root)
     assert records[0]["narration"]["text"] == script_mod.NARRATION
 
 
@@ -2531,7 +2532,7 @@ def test_a_p5_revise_that_copies_its_chapter_is_refused_by_the_gate(tmp_path):
 
     snap = store.snapshot(job.id)
     assert snap.status == "committed", snap.error
-    records = json.loads((data_root / script_mod.CITY / "beats.json").read_text(encoding="utf-8"))
+    records = script_mod.engine_records(data_root)
     flags = records[0]["narration"]["flags"]
     assert any(f.startswith("gate: lift:") for f in flags), flags
     assert records[0]["narration"]["text"] == script_mod.NARRATION  # round one's text

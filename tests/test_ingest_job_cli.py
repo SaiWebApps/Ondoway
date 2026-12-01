@@ -45,6 +45,16 @@ def _mock_env(tmp_path, monkeypatch) -> dict:
     return {"chunks": chunks, "repo_data": repo_data, "data_root": data_root, "argv": argv}
 
 
+
+def _fact_list(city_dir: Path, records: list[dict]) -> None:
+    """The engine's records as a finished job leaves them in the fact list.
+    The summary reads only these, never the story rows."""
+    (city_dir / "beats.json").write_text("[]", encoding="utf-8")
+    (city_dir / "claims.json").write_text(
+        json.dumps([{"row_id": None, "row_hash": None, "record": r} for r in records]),
+        encoding="utf-8",
+    )
+
 def test_the_data_root_is_created_from_the_repos_poi_file_and_never_overwritten(tmp_path):
     """The new-schema beats file lives in a root beside data/ until the
     slice-10 swap (owner ruling): `ensure_root` copies the city's real
@@ -152,8 +162,7 @@ def test_with_yes_the_job_commits_writes_its_log_and_prints_the_measurements(
 
     out = capsys.readouterr().out
     assert rc == 0, out
-    beats = ws["data_root"] / script_mod.CITY / "beats.json"
-    records = json.loads(beats.read_text(encoding="utf-8"))
+    records = script_mod.engine_records(ws["data_root"])
     assert [r["beat_id"] for r in records] == [script_mod.BEAT_ID]
 
     logs = list((ws["data_root"] / script_mod.CITY / "jobs").glob("*.jsonl"))
@@ -520,7 +529,7 @@ def test_a_job_killed_in_p3_resumes_from_its_phase_files_without_repaying_p1_or_
     out = capsys.readouterr().out
     assert rc == 0, out
     assert "status=committed" in out
-    records = json.loads((ws["data_root"] / script_mod.CITY / "beats.json").read_text("utf-8"))
+    records = script_mod.engine_records(ws["data_root"])
     assert [r["beat_id"] for r in records] == [script_mod.BEAT_ID]
     assert records[0]["narration"]["text"] == script_mod.NARRATION
     log_path = ws["data_root"] / script_mod.CITY / "jobs" / f"{job_id}.jsonl"
@@ -576,7 +585,7 @@ def test_a_resume_that_could_repay_or_corrupt_is_refused_before_any_call(
     expected = {
         "unknown": "unknown job", "committed_p7": "already committed",
         "committed_book_log": "already committed", "gap": "gap",
-        "chunk_changed": "chunk", "beats_changed": "beats.json changed",
+        "chunk_changed": "chunk", "beats_changed": "story file or fact list changed",
         "conflicting_as_of": "as-of",
     }[case]
     if case == "unknown":
@@ -717,12 +726,12 @@ def test_the_summary_says_what_became_of_every_story_and_which_rule_stopped_it(t
     ids = {s: f"new_york/frick-collection/{s}" for s in slugs}
     store.set_phase(job.id, "P6", {"new": [ids["kept"], ids["kept-held"], ids["one-fact"]]})
     beats = tmp_path / "beats.json"
-    beats.write_text(json.dumps([
+    _fact_list(tmp_path, [
         {"beat_id": ids["kept"], "story_slug": "kept", "review": {"held": False}},
         {"beat_id": ids["kept-held"], "story_slug": "kept-held", "review": {"held": True}},
         {"beat_id": "new_york/frick-collection/older", "story_slug": "older",
          "review": {"held": False}},
-    ]), encoding="utf-8")
+    ])
     store.set_phase(job.id, "P7", {"beats_path": str(beats), "written": 3})
     for message, data in (
         ("beat_held", {"story_slug": "lifted", "phase": "P4",
@@ -763,10 +772,10 @@ def test_two_units_with_the_same_story_slug_are_two_stories_with_two_fates(tmp_p
     first, second = "new_york/frick-collection/visiting", "new_york/frick-collection/visiting-2"
     store.set_phase(job.id, "P6", {"new": [first, second]})
     beats = tmp_path / "beats.json"
-    beats.write_text(json.dumps([
+    _fact_list(tmp_path, [
         {"beat_id": first, "story_slug": "visiting", "review": {"held": False}},
         {"beat_id": second, "story_slug": "visiting-2", "review": {"held": False}},
-    ]), encoding="utf-8")
+    ])
     store.set_phase(job.id, "P7", {"beats_path": str(beats), "written": 2})
 
     text = ingest_job.summary(store.get(job.id), tmp_path / "x.jsonl")
@@ -822,7 +831,7 @@ def test_a_story_whose_every_claim_the_claim_check_refused_is_left_out_by_that_r
     kept = "new_york/museum-of-the-city-of-new-york/from-the-reask"
     store.set_phase(job.id, "P6", {"new": [kept]})
     beats = tmp_path / "beats.json"
-    beats.write_text(json.dumps([{"beat_id": kept, "review": {"held": False}}]), "utf-8")
+    _fact_list(tmp_path, [{"beat_id": kept, "review": {"held": False}}])
     store.set_phase(job.id, "P7", {"beats_path": str(beats), "written": 1})
 
     text = ingest_job.summary(store.get(job.id), tmp_path / "x.jsonl")

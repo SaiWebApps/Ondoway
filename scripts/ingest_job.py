@@ -5,9 +5,10 @@ Lonely Planet Upper East Side chunk, then the Frommer's one so the merge
 fires on the Guggenheim). Owner rulings 2026-09-12: the job launches
 through this target and nothing else; the live client takes its key from
 the Render environment `make` fetches (`render-key`), never from a hand
-export; the new-schema beats file lives in a gitignored `data-ingest/`
-root beside `data/` until the slice-10 swap, so the real legacy
-`data/{city}/beats.json` stays untouched and P0's shape gate never sees it.
+export. A job writes into a gitignored `data-ingest/` root beside `data/`
+by default, so a trial never touches the city's real story file; the
+engine's stories land in `{root}/{city}/beats.json` in the format every tool
+reads, with their full records in `claims.json` beside it.
 
     make ingest-job CITY=new_york \\
         CHUNK_DIR=Books/new_york/lonely-planet-new-york-city \\
@@ -28,8 +29,8 @@ as it lands, so a job that dies continues from its last finished phase:
         ARGS="--resume <job_id> --yes"
 
 A resume is refused, before any call, for an unknown or already committed
-job, a gap in its phase files, changed chunk text, a beats file changed
-since the job started, or a flag that contradicts the job.
+job, a gap in its phase files, changed chunk text, a city story file or fact
+list changed since the job started, or a flag that contradicts the job.
 """
 
 from __future__ import annotations
@@ -47,14 +48,14 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
-from src.ingest import jobs, llm, model, run
+from src.ingest import city_files, jobs, llm, model, run
 
 
 def ensure_root(data_root: Path, repo_data: Path, city: str) -> dict[str, Path]:
-    """Make `{data_root}/{city}/` a home for the new-schema file: the city's
+    """Make `{data_root}/{city}/` a home for the job's output: the city's
     real `poi-raw.json` copied in (place resolution reads it) and an EMPTY
-    new-shape `beats.json`. A file already there is never touched — the
-    second job of a proof must merge into the first's beats."""
+    `beats.json`. A file already there is never touched — the second job of
+    a proof must merge into the first's stories."""
     city_dir = Path(data_root) / city
     city_dir.mkdir(parents=True, exist_ok=True)
     poi_raw = city_dir / "poi-raw.json"
@@ -69,6 +70,17 @@ def ensure_root(data_root: Path, repo_data: Path, city: str) -> dict[str, Path]:
 def _sha256(data: bytes | str) -> str:
     raw = data.encode("utf-8") if isinstance(data, str) else data
     return hashlib.sha256(raw).hexdigest()
+
+
+def _city_sha256(city_dir: Path) -> str:
+    """One hash over the city's story file and the engine's fact list, as
+    they stand: a saved P6 holds the engine's whole state, so a resume must
+    find both exactly as the job started."""
+    parts = [
+        (Path(city_dir) / name).read_bytes() if (Path(city_dir) / name).is_file() else b""
+        for name in (city_files.BEATS_FILE, city_files.FACTS_FILE)
+    ]
+    return _sha256(b"\0".join(parts))
 
 
 def _write_json_atomic(path: Path, payload: object) -> None:
@@ -308,7 +320,7 @@ class _PrintingStore(jobs.IngestJobStore):
     def write_job_file(self, job: jobs.IngestJob, units, beats_path: Path) -> None:
         """What a resume needs to rebuild the job and to refuse a changed
         world: the job's own fields, each source chunk's text hash, and the
-        beats file's hash when the job started."""
+        city files' hash when the job started."""
         _write_json_atomic(
             self.job_dir(job.id) / "job.json",
             {
@@ -319,7 +331,7 @@ class _PrintingStore(jobs.IngestJobStore):
                 "rights_basis": job.rights_basis,
                 "created_at": job.created_at,
                 "chunk_sha256": {u.chunk: _sha256(u.text) for u in units},
-                "beats_sha256": _sha256(Path(beats_path).read_bytes()),
+                "city_files_sha256": _city_sha256(Path(beats_path).parent),
             },
         )
 
@@ -412,11 +424,7 @@ def story_fates(snap: jobs.IngestJob, events: list[tuple[str, dict]]) -> list[st
         if not judged
     }
     beats_path = (snap.phases.get("P7") or {}).get("beats_path")
-    records = (
-        json.loads(Path(beats_path).read_text(encoding="utf-8"))
-        if beats_path and Path(beats_path).is_file()
-        else []
-    )
+    records = city_files.load(Path(beats_path).parent).engine_records if beats_path else []
     by_id = {r.get("beat_id"): r for r in records}
     available = {
         bid for bid in (snap.phases.get("P6") or {}).get("new") or [] if bid in by_id
@@ -561,8 +569,11 @@ def _resume_refusal(store: _PrintingStore, args, beats_path: Path) -> str | None
         return f"--chunk {args.chunk} conflicts with the job's {source.get('chunks')}"
     if args.as_of is not None and _as_of(args.as_of) != meta["as_of"]:
         return f"--as-of {args.as_of} conflicts with the job's {meta['as_of']}"
-    if _sha256(beats_path.read_bytes()) != meta["beats_sha256"]:
-        return "beats.json changed since the job started (a saved P6 holds the whole file)"
+    if _city_sha256(beats_path.parent) != meta["city_files_sha256"]:
+        return (
+            "the city's story file or fact list changed since the job started "
+            "(a saved P6 holds the engine's whole state)"
+        )
     return None
 
 
@@ -639,7 +650,7 @@ def main(argv: list[str] | None = None) -> int:
 
     try:
         units, _manifest = run.intake(job)
-        run.load_beats(paths["beats"])  # P0's shape gate, before any token is counted
+        run.load_beats(paths["beats"].parent)  # an unreadable city file stops the job first
     except run.JobRefused as refused:
         print(f"job refused: {refused}")
         return 2
