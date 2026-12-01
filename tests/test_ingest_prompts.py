@@ -243,6 +243,37 @@ def test_group_redo_prompt_quotes_every_reason():
         prompts.render_group_redo(claims, [], tie_break="X")
 
 
+def test_decompose_keeps_a_named_speakers_quotation_whole_in_every_ask():
+    """E1 (2026-11-30): P1 cut Washington's farewell after its first sentence; the rest was in
+    no claim, and nothing downstream can restore words never extracted. Offline, the sentence
+    below kept it whole in 2 of 2 stand-in runs against 1 of 2 without it, and the whole quote
+    passed the span and copying gates. Every ask carries it, the re-ask and the supplement
+    included, because they share `_RULES`. [undo: delete the sentence -> RED]"""
+    rule = "keep the whole quotation in one claim, word for word, with who said it"
+    for rendered in (
+        prompts.render_decompose("P."),
+        prompts.render_redo("P.", ["x"]),
+        prompts.render_supplement("P.", ["a"], ["b"]),
+    ):
+        assert rule in rendered
+
+
+def test_group_redo_prompt_carries_every_rule_of_the_first_ask():
+    """2026-11-30 audit: the P2 re-ask carried only the problems, the tie-break, the places and
+    the claims - not "one story at one place", the beat types or the two-claim rule. Both
+    audited re-asked units (Big Onion ch. 1, Moon ch. 1) filed claims about other buildings
+    at the nearest place (Wall Street 32 of 92) and repeated one-claim stories that were then
+    pruned; the two audited units not re-asked came out clean (a correlation over 4 units).
+    P1 had the same defect (slice 10 job A), fixed by sharing `_RULES`.
+    [undo: restore the short GROUP_REDO_TEMPLATE -> RED]"""
+    claims = [("c01", "t1"), ("c02", "t2")]
+    places = ["Wall Street", "Federal Hall"]
+    first = prompts.render_group(claims, tie_break="X", places=places)
+    redo = prompts.render_group_redo(claims, ["p1"], tie_break="X", places=places)
+    assert first in redo
+    assert redo.index("p1") < redo.index(first)
+
+
 def test_group_prompt_carries_the_owners_tie_break():
     """AC-25: TIE_BREAK now holds the owner's real Rule-A text, not the
     step-11 sentinel. This node checks shape only (non-empty, no sentinel

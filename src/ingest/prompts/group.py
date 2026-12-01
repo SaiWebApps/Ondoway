@@ -116,14 +116,16 @@ GROUP_PROMPT_TEMPLATE = (
     "Answer as JSON only."
 )
 
+#: The re-ask is the problems quoted back, then the WHOLE first-ask prompt. Until 2026-11-30
+#: it carried only the tie-break, places and claims: a re-asked unit regrouped every claim
+#: without "one story at one place", the beat types or the two-claim rule, so it filed
+#: claims about other buildings at the nearest place and repeated the one-claim stories it
+#: was refused for, which were then pruned (story-richness audit; P1 had the same defect in
+#: slice 10 job A and was fixed by sharing `_RULES`).
 GROUP_REDO_TEMPLATE = (
     "Your previous grouping had problems:\n{problems}\n\n"
     "Fix every one of them and answer again from the start — do not just "
-    "patch the flagged stories.\n\n"
-    "Apply this rule when ambiguity comes up:\n{tie_break}\n\n"
-    "{places}"
-    "Claims:\n{claims}\n\n"
-    "Answer as JSON only."
+    "patch the flagged stories.\n\n" + GROUP_PROMPT_TEMPLATE
 )
 
 #: Claude's structured-output subset of JSON Schema, restricted to

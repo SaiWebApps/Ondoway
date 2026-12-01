@@ -135,6 +135,16 @@ _STORY_OVER_INVENTORY = (
 #: Slice 10 job A: the re-ask carried only the one-fact paragraph, and the
 #: one omission re-ask regenerated the unit with none of these rules — 424
 #: claims from 190, phone numbers and websites as claims, places renamed.
+#: E1 (2026-11-30, Docs/ingestion/2026-11-30-story-richness-plan.md): P1 cut Washington's
+#: farewell after its first sentence, and the rest was in no claim. The copying gate already
+#: exempts a quotation that names its speaker (gates.py), so a whole quote is never refused for
+#: length. Measured offline: kept whole in 2 of 2 stand-in runs with this sentence, 1 of 2 without.
+_WHOLE_QUOTATION = (
+    "When the passage quotes what a named person said or wrote, keep the whole "
+    "quotation in one claim, word for word, with who said it: never cut it short, "
+    "never split it across claims and never reduce it to a paraphrase."
+)
+
 _RULES = (
     f"Every claim {_STANDS_ALONE}: a reader who has never seen the passage "
     "must be able to understand it with no other claim beside it, so "
@@ -144,7 +154,7 @@ _RULES = (
     f"{_KEEP_JUDGMENTS}\n\n"
     f"{_OWN_WORDING}: the claim's own sentence must never repeat "
     f"{_EIGHT_WORD_RUN} outside a quotation you attribute to a named "
-    f"speaker. {_SPAN_SENTENCE}\n\n"
+    f"speaker. {_WHOLE_QUOTATION} {_SPAN_SENTENCE}\n\n"
     f"{_NO_BOOK_CLAIMS} — no page numbers, no walk directions, no "
     '"the guide recommends".\n\n'
     f"{_TOUR_MATERIAL}\n\n"
