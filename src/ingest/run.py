@@ -65,7 +65,7 @@ from __future__ import annotations
 
 import json
 import os
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -73,7 +73,7 @@ from typing import Any
 from src.ingest import city_files, judge_claims, judge_narration, llm, merge, model, narrate
 from src.ingest.decompose import P1_MAX_TOKENS, P1_PLAN, ClaimDraft, UnitHeld, decompose
 from src.ingest.group import P2_MAX_TOKENS, P2_PLAN, Enrichment, Story, group
-from src.ingest.jobs import IngestJob, IngestJobStore
+from src.ingest.jobs import PHASES, IngestJob, IngestJobStore
 from src.ingest.judge_claims import (
     OMISSIONS_PLAN,
     P3_MAX_TOKENS,
@@ -572,6 +572,31 @@ def _rerun_span(source: model.Source, chunks_root: Path | None) -> str:
         return ""
 
 
+def with_recovered_spans(beat: model.Beat, chunks_root: Path | None) -> model.Beat:
+    """`beat` with every source's verbatim span read back from its chapter.
+
+    A saved record carries only each source's pointer. A fold binds a claim's
+    verdict over the spans of every source it cites (`merge.apply`), and P7's
+    validator binds over the spans it recovers, so a claim folded into while
+    its spans are missing is bound over less text than P7 checks and the
+    whole file is refused."""
+    return beat.model_copy(
+        update={
+            "claims": [
+                claim.model_copy(
+                    update={
+                        "sources": [
+                            source.model_copy(update={"span": _rerun_span(source, chunks_root)})
+                            for source in claim.sources
+                        ]
+                    }
+                )
+                for claim in beat.claims
+            ]
+        }
+    )
+
+
 def judged_of_beat(beat: model.Beat, chunks_root: Path | None = None) -> list[JudgedClaim]:
     """A beat's RESOLVED claims as the JudgedClaims P4/P5 read (texts, spans and
     judgments). A claim with several sources carries every span, newline-joined,
@@ -626,6 +651,53 @@ def _free_slug(city: str, story: Story, taken: set[str]) -> Story:
     return story if slug == story.story_slug else story.model_copy(update={"story_slug": slug})
 
 
+def join_short_stories(
+    stories: Sequence[Story], judged: Mapping[str, Sequence[Any]]
+) -> tuple[list[Story], dict[str, list[Any]], list[tuple[str, dict[str, Any]]]]:
+    """Settle every story left with fewer judged claims than its beat type needs
+    (`model.arc_too_short`) as soon as its claims are judged, never at commit: it
+    joins the story at its place with the most claims that has enough, and with
+    none there it is left out. A story with no claims left is untouched (P4 skips
+    it). Returns the stories, their judged claims by slug, and one event per story
+    settled."""
+    count = {story.story_slug: len(judged.get(story.story_slug, ())) for story in stories}
+    short = {
+        story.story_slug for story in stories
+        if count[story.story_slug] and model.arc_too_short(story.beat_type, count[story.story_slug])
+    }
+    kept = [story for story in stories if story.story_slug not in short]
+    out = {slug: list(claims) for slug, claims in judged.items() if slug not in short}
+    events: list[tuple[str, dict[str, Any]]] = []
+    for story in stories:
+        if story.story_slug not in short:
+            continue
+        settled = {"story_slug": story.story_slug, "place": story.place,
+                   "claims": count[story.story_slug], "beat_type": story.beat_type}
+        hosts = [k for k in kept if k.place == story.place and count[k.story_slug]]
+        if not hosts:
+            events.append(("story_left_out", settled))
+            continue
+        host = max(hosts, key=lambda k: count[k.story_slug])
+        index = kept.index(host)
+        kept[index] = host.model_copy(update={"claim_ids": [*host.claim_ids, *story.claim_ids]})
+        out[host.story_slug] = [*out[host.story_slug], *judged[story.story_slug]]
+        count[host.story_slug] += count[story.story_slug]
+        events.append(("story_joined", {**settled, "into": host.story_slug}))
+    return kept, out, events
+
+
+def told_elsewhere(
+    outcome: merge.MergeOutcome | None, beats: Sequence[model.Beat]
+) -> list[str]:
+    """The texts of the claims at the place that a story's `partly` claims repeat in
+    part, each once, in the order the outcome names them."""
+    if outcome is None:
+        return []
+    text_of = {(b.beat_id, c.claim_id): c.text for b in beats for c in b.claims}
+    refs = dict.fromkeys(o.told_at for o in outcome.claims if o.told_at is not None)
+    return [text_of[ref] for ref in refs if ref in text_of]
+
+
 def _story_key(unit: Unit, story: Story) -> str:
     return f"{unit.key}:{story.story_slug}"
 
@@ -665,9 +737,19 @@ def _disposition(
     claims: Sequence[JudgedClaim], outcome: merge.MergeOutcome | None
 ) -> list[dict[str, Any]]:
     decided = {o.claim_id: o for o in (outcome.claims if outcome is not None else [])}
+    by_words = outcome.matched_by_words if outcome is not None else {}
     rows = []
     for claim in claims:
         o = decided.get(claim.draft.claim_id)
+        if claim.draft.claim_id in by_words:
+            # The signature found it already told at the place: never written again.
+            beat_id, existing = by_words[claim.draft.claim_id]
+            rows.append({
+                "claim_id": claim.draft.claim_id, "status": "matched_by_words",
+                "beat_id": beat_id, "existing_claim_id": existing,
+                "applied_claim_id": None, "covered_by": [],
+            })
+            continue
         if o is None or o.outcome == "new":
             status, beat_id, existing = "unmatched", None, None
         elif o.outcome == "covered":
@@ -729,6 +811,9 @@ class _Run:
         #: Stories P6 could not place, by slug — one review item each, built
         #: as the phase goes and written once the reruns settled.
         self._held_stories: dict[str, _HeldStory] = {}
+        #: The phase now running, recorded on every review item it queues so a
+        #: resume that runs it again can withdraw them.
+        self.phase_now: str | None = None
 
     # -- events --
     def emit(self, kind: str, payload: dict[str, Any]) -> None:
@@ -885,6 +970,9 @@ class _Run:
                     }
                     unit_claims = [*unit_claims, *added]
                     unit_stories = [*unit_stories, *added_stories]
+            unit_stories, unit_judged, settled = join_short_stories(unit_stories, unit_judged)
+            for kind, payload in settled:
+                self.emit(kind, payload)
             final_stories[unit.key] = unit_stories
             judged[unit.key] = unit_judged
         self.done(
@@ -911,6 +999,7 @@ class _Run:
         saved = self.output("P4")
         if saved is not None:
             return {k: NarrationDraft.model_validate(d) for k, d in saved["drafts"].items()}
+        self.phase_now = "P4"
         drafts: dict[str, NarrationDraft] = {}
         for unit in units:
             for story in stories.get(unit.key, []):
@@ -950,6 +1039,7 @@ class _Run:
         saved = self.output("P5")
         if saved is not None:
             return {k: JudgedNarration.model_validate(n) for k, n in saved["narrations"].items()}
+        self.phase_now = "P5"
         # ONE round per stage for the unit, not one per story: 49 P5 rounds at
         # a median 1.2 min were 1h18 of a 3h41 chunk (job 32d5c8de…). A story
         # the judge cannot answer is still held on its own, never the job
@@ -1031,6 +1121,7 @@ class _Run:
             "reason": reason,
         }
         self.store.queue(
+            phase=self.phase_now,
             job_id=self.job.id, city=self.job.city, kind="narration_held",
             story_slug=story.story_slug, place=story.place, reason=reason, shown=shown,
             held_back={"claims": len(claims), "duration_sec": duration_sec},
@@ -1040,9 +1131,33 @@ class _Run:
     def _queue_new_place(self, beat: model.Beat, story: Story) -> None:
         shown = {"beat": _dump(beat), "reason": f"new_poi: {story.place}"}
         self.store.queue(
+            phase=self.phase_now,
             job_id=self.job.id, city=self.job.city, kind="new_place",
             story_slug=story.story_slug, place=story.place, reason=shown["reason"],
             shown=shown, held_back={"claims": len(beat.claims), "duration_sec": beat.duration_sec},
+        )
+
+    def _queue_disagreement(
+        self, story: Story, fold: merge.ClaimOutcome, beats: Sequence[model.Beat]
+    ) -> None:
+        """A fact two sources state differently that no rule settles plays nowhere
+        until a person decides, so it is queued with every source's value."""
+        beat = next(b for b in beats if b.beat_id == fold.existing_beat_id)
+        claim = next(c for c in beat.claims if c.claim_id == fold.applied_claim_id)
+        values = [
+            {"source_id": s.source_id, "as_of": s.as_of, "stated_value": s.stated_value}
+            for s in claim.sources
+        ]
+        shown = {"beat_id": beat.beat_id, "claim_id": claim.claim_id, "claim": claim.text,
+                 "values": values}
+        self.store.queue(
+            phase=self.phase_now,
+            job_id=self.job.id, city=self.job.city, kind="facts_disagree",
+            story_slug=story.story_slug, place=beat.poi_name,
+            reason="sources disagree: " + " vs ".join(
+                str(v["stated_value"]) for v in values
+            ),
+            shown=shown, held_back={"claims": 1, "duration_sec": 0},
         )
 
     def _hold_story(
@@ -1158,6 +1273,7 @@ class _Run:
                 "reason": reason,
             }
             self.store.queue(
+                phase=self.phase_now,
                 job_id=self.job.id, city=self.job.city, kind="merge_held",
                 story_slug=pending.story.story_slug, place=pending.story.place,
                 reason=reason, shown=shown,
@@ -1177,7 +1293,7 @@ class _Run:
 
     # -- P6 --
     def _rerun(
-        self, beat: model.Beat, publishers: Sequence[str]
+        self, beat: model.Beat, publishers: Sequence[str], told: Sequence[str] = ()
     ) -> tuple[model.Beat | None, str]:
         """P4/P5 again for a beat whose resolved texts changed. `(None,
         reason)` when no judged narration comes back (held at P4 or P5): the
@@ -1193,13 +1309,13 @@ class _Run:
         )
         try:
             draft = narrate.narrate(story, claims, self.client, events=self.emit,
-                                    publishers=publishers, passages=passages)
+                                    publishers=publishers, passages=passages, told=told)
         except BeatHeld as held:
             return None, f"P4: {held.reason}"
         try:
             judged = judge_narration.judge_narration(
                 story, draft, claims, self.client, events=self.emit, publishers=publishers,
-                passages=passages, address_check=True,
+                passages=passages, address_check=True, told=told,
             )
         except BeatHeld as held:
             return None, f"P5: {held.reason}"
@@ -1230,9 +1346,17 @@ class _Run:
         saved = self.output("P6")
         if saved is not None:
             return saved["records"], saved["per_unit"]
+        self.phase_now = "P6"
         raw, existing = load_beats(self.city_dir)
+        existing = [with_recovered_spans(b, self.chunks_root) for b in existing]
         raw_by_id = {r["beat_id"]: r for r in raw}
         new_records: list[model.Beat] = []
+        #: A new beat as it was before this job's later stories folded into it,
+        #: the version a held re-narration reverts it to.
+        assembled: dict[str, model.Beat] = {}
+        #: Folds that left a fact contested, queued for a person once the reruns
+        #: settle (a reverted beat takes its folds back).
+        contested: list[tuple[Story, merge.ClaimOutcome]] = []
         rerun: list[str] = []
         applied: list[str] = []
         changed_ids: set[str] = set()
@@ -1298,7 +1422,13 @@ class _Run:
                     extracted += 1
                     touched.setdefault(story.place, set()).add(story.story_slug)
                     continue
-                candidates = [b for b in existing if b.poi_name == story.place]
+                # The same book's earlier stories at the place are candidates too:
+                # one book can tell a fact in two stories. A held one is not, since
+                # a fact folded into it would play nowhere.
+                candidates = [
+                    b for b in [*existing, *(n for n in new_records if not n.review.held)]
+                    if b.poi_name == story.place
+                ]
                 if not candidates:
                     self.emit(
                         "merge_skipped",
@@ -1327,7 +1457,12 @@ class _Run:
                     if outcome is not None else []
                 )
                 if outcome is not None and (outcome.story != "new" or folds):
-                    existing = merge.apply(outcome, existing)
+                    for beat in new_records:
+                        if any(o.existing_beat_id == beat.beat_id for o in folds):
+                            assembled.setdefault(beat.beat_id, beat)
+                    merged = merge.apply(outcome, [*existing, *new_records])
+                    existing, new_records = merged[: len(existing)], merged[len(existing) :]
+                    contested.extend((story, o) for o in folds if o.outcome == "contested")
                     applied.append(story.story_slug)
                     texts = {c.draft.claim_id: c.draft.text for c in claims}
                     covered_by_unit.setdefault(unit.key, []).extend(
@@ -1397,14 +1532,17 @@ class _Run:
                             )
                             continue
                     beat = assemble_record(self.job.city, new_story, kept, narration)
-                    if folds and len(kept) != len(claims):
+                    # Facts another story already tells here, which this story's
+                    # `partly` claims repeat in part: it is told again without them.
+                    told = told_elsewhere(outcome, [*existing, *new_records])
+                    if told or (folds and len(kept) != len(claims)):
                         # With folds present, kept == claims holds IFF the
                         # refusal above fired (every other fold kind drops its
                         # claim from `unmatched`), so the story's content is
                         # exactly what P4/P5 already narrated — and a covered
                         # fold changes no existing beat. Narrating again would
                         # buy a paid call for a byte-identical result.
-                        renarrated, reason = self._rerun(beat, publishers)
+                        renarrated, reason = self._rerun(beat, publishers, told)
                         if renarrated is None:
                             self._hold_story(
                                 unit.key, new_story, kept,
@@ -1433,10 +1571,13 @@ class _Run:
                 touched.setdefault(story.place, set()).add(story.story_slug)
             per_unit[unit.key] = {"chunk": unit.chunk, "beats_extracted": extracted}
         reverted: set[str] = set()
-        if rerun:
-            self.emit("rerun", {"beat_ids": list(rerun)})
+
+        def rerun_each(beats: list[model.Beat], original) -> list[model.Beat]:
+            """`beats` with every one in `rerun` narrated again, or put back as
+            `original(beat_id)` gave it when its re-narration is held — and every
+            story whose merge it dropped queued."""
             kept: list[model.Beat] = []
-            for b in existing:
+            for b in beats:
                 if b.beat_id not in rerun:
                     kept.append(b)
                     continue
@@ -1445,7 +1586,7 @@ class _Run:
                     kept.append(renarrated)
                     continue
                 reverted.add(b.beat_id)
-                kept.append(model.Beat.model_validate(raw_by_id[b.beat_id]))
+                kept.append(original(b.beat_id))
                 for unit_key, story, story_claims, narration, dropped_outcome in merged_into.get(
                     b.beat_id, []
                 ):
@@ -1458,9 +1599,19 @@ class _Run:
                     if story.story_slug in applied:
                         applied.remove(story.story_slug)
                     touched_by[unit_key].get(story.place, set()).discard(story.story_slug)
-            existing = kept
+            return kept
+
+        if rerun:
+            self.emit("rerun", {"beat_ids": list(rerun)})
+            existing = rerun_each(
+                existing, lambda beat_id: model.Beat.model_validate(raw_by_id[beat_id])
+            )
+            new_records = rerun_each(new_records, assembled.__getitem__)
             if reverted:
                 self.emit("rerun_reverted", {"beat_ids": sorted(reverted)})
+        for story, fold in contested:
+            if fold.existing_beat_id not in reverted:
+                self._queue_disagreement(story, fold, [*existing, *new_records])
         # ADR-0005: a held story's default may write it as a beat of its own.
         taken = {b.beat_id for b in existing} | {b.beat_id for b in new_records}
         new_records.extend(self._flush_held_stories(publishers, taken))
@@ -1521,6 +1672,7 @@ class _Run:
         self, record: dict[str, Any], beat_errors: Sequence[str]
     ) -> None:
         self.store.queue(
+            phase=self.phase_now,
             job_id=self.job.id, city=self.job.city, kind="commit_held",
             story_slug=record["story_slug"], place=record["poi_name"],
             reason="; ".join(beat_errors),
@@ -1539,6 +1691,7 @@ class _Run:
         saved = self.output("P7")
         if saved is not None:
             return
+        self.phase_now = "P7"
         raw = records
         p6 = self.output("P6") or {}
         if not p6.get("changed"):
@@ -1585,6 +1738,11 @@ class _Run:
         """Run every phase; True when it stopped early after `stop_after`."""
         units, publishers, chunks_root = self.p0()
         self.chunks_root = chunks_root
+        # A resume runs every phase from the first without saved output again;
+        # what those phases queued before is stale, and they queue it afresh.
+        rerun_from = next((phase for phase in PHASES if self.output(phase) is None), None)
+        if rerun_from is not None:
+            self.store.withdraw(self.job.id, rerun_from)
         pois = load_pois(self.data_root, self.job.city)
         claims = self.p1(units)
         stories = self.p2(units, claims, pois)

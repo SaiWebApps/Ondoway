@@ -175,7 +175,7 @@ P1_PLAN: tuple[llm.PhaseCall, ...] = (
 )
 
 
-def _extract_json_object(text: str) -> Any | None:
+def extract_json_object(text: str) -> Any | None:
     """Parse `text` as JSON, tolerating prose wrapped around one object.
 
     Tries the whole text first; if that fails, falls back to the
@@ -215,7 +215,7 @@ def parse_claims(text: str) -> list[dict] | None:
     bad item refuses the WHOLE answer, never a partial list of only the
     good claims.
     """
-    parsed = _extract_json_object(text)
+    parsed = extract_json_object(text)
     if not isinstance(parsed, dict):
         return None
     if set(parsed.keys()) != {"claims"}:

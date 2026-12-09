@@ -78,7 +78,7 @@
     "faithfulness_calibration": "haiku",
     "ingest_author": "claude-opus-5",
     "ingest_claim_judge": "claude-haiku-4-5",
-    "ingest_narration_judge": "claude-haiku-4-5",
+    "ingest_narration_judge": "sonnet",
     "ingest_merge_judge": "sonnet",
     "speech_to_text": "speech_to_text",
     "text_to_speech": "text_to_speech",

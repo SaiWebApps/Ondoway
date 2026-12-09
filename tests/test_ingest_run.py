@@ -233,6 +233,98 @@ def test_each_phase_output_lands_before_the_next_and_a_job_resumes_where_it_died
     assert model.validate(records, chunks_root=chunks.parent) == []
 
 
+def test_a_resume_withdraws_what_the_phases_it_runs_again_had_queued(tmp_path):
+    """A job resumed at P3 runs P3 to P7 again, so items those phases queued before
+    are withdrawn first; P4 onwards queue what still needs a person, each item
+    marked with the phase that queued it."""
+    withdrawn: list[tuple[str, str]] = []
+
+    class _Store(jobs.IngestJobStore):
+        def withdraw(self, job_id, from_phase):
+            withdrawn.append((job_id, from_phase))
+            return super().withdraw(job_id, from_phase)
+
+    chunks = script_mod.chunk_dir(tmp_path)
+    data_root = script_mod.data_dir(tmp_path)
+    store = _Store()
+    job = _book_job(store, chunks)
+    unit = script_mod.unit(chunks)
+    _events, sink = _sink_and_events()
+    full = script_mod.script(unit, place="Guggenheim Museum")  # a new place: queued in P6
+    no_p3 = {"answers": full["answers"],
+             "batch_answers": {unit.custom_id(1): full["batch_answers"][unit.custom_id(1)]}}
+    run.run_job(job.id, store, llm.MockClient(sink, **no_p3), data_root=data_root)
+
+    resumed = {"answers": {"author": [script_mod.narration_answer()]},
+               "batch_answers": full["batch_answers"]}
+    run.run_job(job.id, store, llm.MockClient(sink, **resumed), data_root=data_root)
+
+    assert withdrawn == [(job.id, "P1"), (job.id, "P3")]
+    assert [(i.kind, i.phase) for i in store.items(script_mod.CITY)] == [("new_place", "P6")]
+
+
+def test_a_story_left_with_too_few_facts_joins_another_story_at_its_place(tmp_path):
+    """A story with fewer facts than its kind needs (an anecdote needs two) used to run
+    through narration and only fail the final save, held for a person. It is settled
+    as soon as P3 ends: it joins the story at its place with the most facts, which is
+    narrated over both, and nothing is queued. Mutant: the check left to P7."""
+    chunks = script_mod.chunk_dir(tmp_path)
+    data_root = script_mod.data_dir(tmp_path)
+    store = jobs.IngestJobStore()
+    job = _book_job(store, chunks)
+    unit = script_mod.unit(chunks)
+    scripted = script_mod.script(unit)
+    scripted["answers"]["author"][0] = script_mod._author({"stories": [
+        {"title": script_mod.STORY_TITLE, "place": script_mod.PLACE, "beat_type": "anecdote",
+         "lenses": ["hidden_history", "visual_art"], "claim_ids": ["c01", "c02"],
+         "enrichment": script_mod.ENRICHMENT},
+        {"title": "Finished at last", "place": script_mod.PLACE, "beat_type": "anecdote",
+         "lenses": ["hidden_history"], "claim_ids": ["c03", "c04"],
+         "enrichment": script_mod.ENRICHMENT},
+    ]})
+    # The ticket claim is refused twice and its restate credits the book, so P3 drops it
+    # and "Finished at last" is left with one claim.
+    refused = script_mod._judge({"entailed": False, "reason": "no", "kind": "event"})
+    scripted["batch_answers"].update({
+        unit.custom_id(1): script_mod.claims_answer([*script_mod.CLAIMS, script_mod.TICKET]),
+        judge_claims.judge_custom_id(unit, "c04", 1): refused,
+        judge_claims.rejudge_custom_id(unit, "c04"): refused,
+        judge_claims.restate_custom_id(unit, "c04"): script_mod._author({
+            "text": "The guidebook says a ticket cost fifty cents in 1959.", "kind": "event",
+            "span": script_mod.TICKET["span"],
+        }),
+    })
+    _events, sink = _sink_and_events()
+
+    run.run_job(job.id, store, llm.MockClient(sink, **scripted), data_root=data_root)
+
+    snap = store.snapshot(job.id)
+    assert snap.status == "committed", snap.error
+    assert [e.data for e in snap.events if e.message == "story_joined"] == [
+        {"story_slug": "finished-at-last", "place": script_mod.PLACE,
+         "into": script_mod.STORY_SLUG, "claims": 1, "beat_type": "anecdote"}
+    ]
+    records = script_mod.engine_records(data_root)
+    assert [r["beat_id"] for r in records] == [script_mod.BEAT_ID]
+    assert [c["claim_id"] for c in records[0]["claims"]] == ["c01", "c02", "c03"]
+    assert store.items(script_mod.CITY) == []
+
+
+def test_a_short_story_with_no_story_to_join_is_left_out_without_a_review_item():
+    """With no other story at its place, a story too short to tell is left out and
+    logged, never sent to a person."""
+    story = group.Story(
+        title="Alone", story_slug="alone", place="Somewhere Else", new_poi=False,
+        lenses=["hidden_history"], beat_type="anecdote", enrichment=group.Enrichment(),
+        claim_ids=["c01"],
+    )
+    stories, judged, events = run.join_short_stories([story], {"alone": ["one judged claim"]})
+
+    assert stories == [] and judged == {}
+    assert events == [("story_left_out", {"story_slug": "alone", "place": "Somewhere Else",
+                                          "claims": 1, "beat_type": "anecdote"})]
+
+
 def test_an_omission_finding_adds_claims_for_the_omitted_facts_and_keeps_the_first_pass(tmp_path):
     """§3 P3, as amended in slice 10 (owner ruling A, 2026-09-19): job A's one
     omission re-ask regenerated the whole unit and re-grouped it, throwing
@@ -257,7 +349,11 @@ def test_an_omission_finding_adds_claims_for_the_omitted_facts_and_keeps_the_fir
                 script_mod.ticket_story_answer("c04"),
                 script_mod.narration_answer(),
                 script_mod.narration_answer(script_mod.TICKET_SENTENCE),
-            ]
+            ],
+            # The ticket story is matched against the first story at the place.
+            "merge_judge": [script_mod.merge_answer("new", "", [
+                _claim_verdict("c04", "new", reason="no claim gives a ticket price"),
+            ])],
         },
         "batch_answers": {
             unit.custom_id(1): script_mod.claims_answer(),
@@ -285,7 +381,7 @@ def test_an_omission_finding_adds_claims_for_the_omitted_facts_and_keeps_the_fir
     # seconds each. P5 was per story until the round collapse of 2026-09-19 —
     # 49 rounds at ~1.2 min were 1h18 of a 3h41 chunk.)
     assert [phase for _role, phase in recorder.calls] == [
-        "P1", "P2", "P3", "P3", "P1", "P2", "P3", "P4", "P4", "P5"
+        "P1", "P2", "P3", "P3", "P1", "P2", "P3", "P4", "P4", "P5", "P6"
     ]
     omission_checks = [cids for phase, cids, _ in recorder.batches if phase == "P3"
                        and judge_claims.omissions_custom_id(unit) in cids]
@@ -399,8 +495,10 @@ def test_a_held_merge_is_a_queue_item_and_nothing_of_it_reaches_disk(tmp_path):
     assert item.shown["narration"] == script_mod.NARRATION
     assert item.shown["judge_story"] == "new"
     assert "disagree" in item.reason
+    # Ranked by what the corpus is missing: two claims the signature found already
+    # told are not.
     assert item.held_back == {
-        "claims": 3, "duration_sec": narrate.duration_sec(script_mod.NARRATION)
+        "claims": 1, "duration_sec": narrate.duration_sec(script_mod.NARRATION)
     }
     assert item.decision is None
 
@@ -614,7 +712,12 @@ def test_ids_in_rerun_get_p4_and_p5_again_before_p7(tmp_path):
     # P4/P5 ran three times: the story's first narration, its remainder
     # after the fold, and the sidebar's rerun.
     assert [c for c in recorder.calls if c[1] == "P4"].count(("author", "P4")) == 3
-    assert store.undecided(script_mod.CITY) == []
+    # The contested fact plays nowhere now, so a person is asked to settle it.
+    [item] = store.for_review(script_mod.CITY)
+    assert (item.kind, item.place, item.phase) == ("facts_disagree", script_mod.PLACE, "P6")
+    assert item.shown["beat_id"] == script_mod.COMPLETION_ID
+    assert item.shown["claim"] == script_mod.COMPLETED["text"]
+    assert sorted(v["stated_value"] for v in item.shown["values"]) == ["1959", "1960"]
 
     records = script_mod.engine_records(data_root)
     assert [r["beat_id"] for r in records] == [
@@ -1103,6 +1206,106 @@ def test_a_new_storys_beat_holds_only_its_unmatched_claims_renarrated(tmp_path):
     assert new["narration"]["claims_hash"] == model.claims_hash(new["claims"])
     assert new["duration_sec"] == narrate.duration_sec(script_mod.REMAINDER_NARRATION)
     assert model.validate(records, chunks_root=chunks.parent) == []
+
+
+def test_a_fold_into_a_saved_story_binds_over_every_source_it_now_cites(tmp_path):
+    """A saved story keeps each source as a pointer into its chapter, not the
+    quoted words. A fold adds a second source to one of its claims and binds
+    that claim's verdict over every quote it now cites, so the first quote is
+    read back from its chapter before the bind. Bound over the new quote alone,
+    P7's validator refuses the whole file with VERDICT_UNBOUND."""
+    chunks = script_mod.chunk_dir(tmp_path)
+    data_root = script_mod.data_dir(tmp_path)
+    as_saved = [
+        run.beat_record(model.Beat.model_validate(r)) for r in script_mod.folding_records()
+    ]
+    assert all("span" not in s for r in as_saved for c in r["claims"] for s in c["sources"])
+    script_mod.seed_beats(data_root, as_saved)
+    store = jobs.IngestJobStore()
+    job = _book_job(store, chunks)
+    unit = script_mod.unit(chunks)
+    _events, sink = _sink_and_events()
+    scripted = script_mod.script(unit)
+    scripted["answers"]["author"].append(
+        script_mod.narration_answer(script_mod.REMAINDER_NARRATION)
+    )
+    scripted["answers"]["merge_judge"] = [
+        script_mod.merge_answer(
+            "new", "",
+            [
+                _claim_verdict("c01", "new", reason="no claim mentions collecting"),
+                _claim_verdict("c02", "new", reason="no claim mentions 1939"),
+                _claim_verdict("c03", "same", "b2.c01", "1959", "1959"),
+            ],
+        )
+    ]
+    remainder = [script_mod.COLLECTING["text"], script_mod.OPENED_1939["text"]]
+    scripted["batch_answers"].update(
+        script_mod.sentence_verdicts(remainder, script_mod.REMAINDER_NARRATION)
+    )
+
+    run.run_job(job.id, store, llm.MockClient(sink, **scripted), data_root=data_root)
+
+    snap = store.snapshot(job.id)
+    assert snap.status == "committed", snap.error
+    records = script_mod.engine_records(data_root)
+    assert [r["beat_id"] for r in records] == [
+        script_mod.VISITING_ID, script_mod.COMPLETION_ID, script_mod.BEAT_ID
+    ]
+    folded = records[1]["claims"][0]
+    assert len(folded["sources"]) == 2
+    assert all("span" not in s for s in folded["sources"])
+    assert model.validate(records, chunks_root=chunks.parent) == []
+
+
+def test_a_story_whose_claim_repeats_part_of_a_told_one_is_told_without_that_part(tmp_path):
+    """A `partly` claim stays with its story, and the story is narrated again told
+    which facts are already told at the place, so the listener does not hear that part
+    twice. Mutant: the already-told list left out of the narrator's prompt."""
+    chunks = script_mod.chunk_dir(tmp_path)
+    data_root = script_mod.data_dir(tmp_path)
+    script_mod.seed_beats(data_root, script_mod.existing_records())
+    store = jobs.IngestJobStore()
+    job = _book_job(store, chunks)
+    unit = script_mod.unit(chunks)
+    _events, sink = _sink_and_events()
+    scripted = script_mod.script(unit)
+    title = "Rebay's museum before the spiral"  # its own slug, not the origins beat's
+    scripted["answers"]["author"][0] = script_mod._author({"stories": [{
+        "title": title, "place": script_mod.PLACE, "beat_type": "anecdote",
+        "lenses": ["hidden_history", "visual_art"], "claim_ids": ["c01", "c02", "c03"],
+        "enrichment": script_mod.ENRICHMENT,
+    }]})
+    retold = (
+        "In 1939 Hilla Rebay ran a temporary museum for him on 54th Street, named for "
+        "non-objective painting."
+    )
+    scripted["answers"]["author"].append(script_mod.narration_answer(retold))
+    scripted["batch_answers"].update(script_mod.sentence_verdicts(
+        [script_mod.OPENED_1939["text"], script_mod.COMPLETED["text"]], retold
+    ))
+    scripted["answers"]["merge_judge"] = [script_mod.merge_answer("new", "", [
+        _claim_verdict("c01", "same", "b1.c01", "his sixties", "his sixties"),
+        _claim_verdict("c02", "new", reason="no claim mentions 1939"),
+        _claim_verdict("c03", "partly", "b1.c02"),
+    ])]
+    prompts_seen: list[str] = []
+
+    class _Seeing(llm.MockClient):
+        def complete(self, role, prompt, schema, *, phase, max_tokens):
+            prompts_seen.append(prompt)
+            return super().complete(role, prompt, schema, phase=phase, max_tokens=max_tokens)
+
+    run.run_job(job.id, store, _Seeing(sink, **scripted), data_root=data_root)
+
+    snap = store.snapshot(job.id)
+    assert snap.status == "committed", snap.error
+    rerun_prompt = prompts_seen[-1]
+    assert "Already told at this place" in rerun_prompt
+    assert script_mod.COMPLETED["text"] in rerun_prompt.split("Already told at this place")[1]
+    own = script_mod.engine_records(data_root)[2]
+    assert [c["claim_id"] for c in own["claims"]] == ["c02", "c03"]
+    assert own["narration"]["text"] == retold
 
 
 def test_a_new_story_too_small_after_folding_is_queued_and_a_fully_folded_one_vanishes(
@@ -1628,6 +1831,63 @@ def test_no_live_client_in_this_file():
                 )
 
 
+def test_a_story_is_matched_against_the_same_books_earlier_stories_at_its_place(tmp_path):
+    """One book can tell the same fact in two stories at one place. With nothing saved
+    at the place yet, the second story is still matched against the first, and a fact
+    both state folds into the first story instead of being told twice. Mutant: only
+    stories saved by earlier jobs are candidates (no merge call; the fact is told
+    twice)."""
+    chunks = script_mod.chunk_dir(tmp_path)
+    data_root = script_mod.data_dir(tmp_path)
+    store = jobs.IngestJobStore()
+    job = _book_job(store, chunks)
+    unit = script_mod.unit(chunks)
+    again = dict(script_mod.COMPLETED)
+    two_stories = script_mod._author({"stories": [
+        {"title": script_mod.STORY_TITLE, "place": script_mod.PLACE, "beat_type": "anecdote",
+         "lenses": ["hidden_history"], "claim_ids": ["c01", "c02", "c03"],
+         "enrichment": script_mod.ENRICHMENT},
+        {"title": "The doors open", "place": script_mod.PLACE, "beat_type": "sidebar",
+         "lenses": ["hidden_history"], "claim_ids": ["c04"],
+         "enrichment": script_mod.ENRICHMENT},
+    ]})
+    sidebar = (
+        "The building was finished in 1959, by which time both Wright and Guggenheim had died."
+    )
+    scripted = {
+        "answers": {
+            "author": [two_stories, script_mod.narration_answer(),
+                       script_mod.narration_answer(sidebar)],
+            "merge_judge": [script_mod.merge_answer("new", "", [
+                _claim_verdict("c04", "same", "b1.c03", "1959", "1959"),
+            ])],
+        },
+        "batch_answers": {
+            unit.custom_id(1): script_mod.claims_answer([*script_mod.CLAIMS, again]),
+            **script_mod.verdicts(unit, ["c01", "c02", "c03", "c04"],
+                                  kinds={**script_mod.KINDS, "c04": "event"}),
+            **script_mod.omissions_answer(unit),
+            **script_mod.sentence_verdicts([c["text"] for c in script_mod.CLAIMS]),
+            **script_mod.sentence_verdicts([again["text"]], sidebar),
+        },
+    }
+    _events, sink = _sink_and_events()
+    recorder = _RecordingClient(llm.MockClient(sink, **scripted))
+
+    run.run_job(job.id, store, recorder, data_root=data_root)
+
+    snap = store.snapshot(job.id)
+    assert snap.status == "committed", snap.error
+    assert ("merge_judge", "P6") in recorder.calls
+    assert [e.data["story_slug"] for e in snap.events if e.message == "merge_absorbed"] == [
+        "the-doors-open"
+    ]
+    records = script_mod.engine_records(data_root)
+    assert [r["beat_id"] for r in records] == [script_mod.BEAT_ID]
+    assert len(records[0]["claims"][2]["sources"]) == 2
+    assert model.validate(records, chunks_root=chunks.parent) == []
+
+
 def test_a_unit_with_two_stories_judges_them_in_one_p3_and_one_p5_round(tmp_path):
     """Throughput (2026-09-19): `_judge_stories` judged story by story, so a
     43-story chunk bought 52 P3 batch rounds at a median 1.2 minutes each —
@@ -1736,7 +1996,11 @@ def test_two_units_get_their_own_rounds_never_one_shared_round(tmp_path):
             "author": [
                 script_mod.stories_answer(), script_mod.stories_answer(),
                 script_mod.narration_answer(), script_mod.narration_answer(),
-            ]
+            ],
+            # The second chunk's story repeats the first's, fact for fact.
+            "merge_judge": [script_mod.merge_answer("same", "b1", [
+                _claim_verdict(cid, "same", f"b1.{cid}") for cid in claim_ids
+            ])],
         },
         "batch_answers": {
             unit_a.custom_id(1): script_mod.claims_answer(),
@@ -2197,10 +2461,10 @@ def test_a_rerun_shows_the_narrator_its_sources_judgments_and_hashes_as_p7_does(
 # ── ADR-0005: every hold gets its safe default inside the job ───────────────
 
 
-def _held_merge_job(tmp_path, *, extra_author: int = 1):
+def _held_merge_job(tmp_path, *, extra_author: int = 1, beat_type: str = "anecdote"):
     """The held-merge setup: a judge calling all three claims new, which the
-    signature contradicts. `extra_author` narrations are scripted for the
-    default's re-narration of the story as its own beat."""
+    signature contradicts for c01 and c03. `extra_author` narrations are scripted for
+    the default's re-narration of the story as its own beat."""
     chunks = script_mod.chunk_dir(tmp_path)
     data_root = script_mod.data_dir(tmp_path)
     script_mod.seed_beats(data_root, script_mod.existing_records())
@@ -2209,8 +2473,20 @@ def _held_merge_job(tmp_path, *, extra_author: int = 1):
     unit = script_mod.unit(chunks)
     _events, sink = _sink_and_events()
     scripted = script_mod.script(unit)
+    scripted["answers"]["author"][0] = script_mod._author({"stories": [{
+        "title": script_mod.STORY_TITLE, "place": script_mod.PLACE, "beat_type": beat_type,
+        "lenses": ["hidden_history", "visual_art"], "claim_ids": ["c01", "c02", "c03"],
+        "enrichment": script_mod.ENRICHMENT,
+    }]})
+    one_claim = (
+        "In 1939 Hilla Rebay ran a temporary museum for him on 54th Street, named for "
+        "non-objective painting."
+    )
     scripted["answers"]["author"].extend(
-        script_mod.narration_answer() for _ in range(extra_author)
+        script_mod.narration_answer(one_claim) for _ in range(extra_author)
+    )
+    scripted["batch_answers"].update(
+        script_mod.sentence_verdicts([script_mod.OPENED_1939["text"]], one_claim)
     )
     scripted["answers"]["merge_judge"] = [
         script_mod.merge_answer(
@@ -2223,11 +2499,13 @@ def _held_merge_job(tmp_path, *, extra_author: int = 1):
 
 def test_a_held_merge_is_written_as_its_own_story_by_default(tmp_path):
     """ADR-0005: the held story is written as a beat of its own — the claims
-    the corpus does not hold (here all three), re-narrated — under a slug
-    of its own (the origins beat already has this one), never folded. The
-    item is still queued, as the audit record of what was defaulted.
-    Mutant: the merge default removed (nothing written)."""
-    chunks, data_root, store, job, client = _held_merge_job(tmp_path)
+    the corpus does not hold, re-narrated — under a slug of its own (the origins
+    beat already has this one), never folded. A claim the word check matched to a
+    claim already told is not written again: writing it would tell the fact twice,
+    or tell two values for it. The item is still queued, as the audit record of
+    what was defaulted. Mutants: the merge default removed (nothing written); the
+    matched claims written."""
+    chunks, data_root, store, job, client = _held_merge_job(tmp_path, beat_type="sidebar")
 
     run.run_job(job.id, store, client, data_root=data_root)
 
@@ -2239,15 +2517,35 @@ def test_a_held_merge_is_written_as_its_own_story_by_default(tmp_path):
         script_mod.ORIGINS_ID, script_mod.VISITING_ID, own_id
     ]
     own = records[2]
-    assert [c["text"] for c in own["claims"]] == [c["text"] for c in script_mod.CLAIMS]
+    assert [c["text"] for c in own["claims"]] == [script_mod.OPENED_1939["text"]]
     assert own["review"]["held"] is False
     assert model.validate(records, chunks_root=chunks.parent) == []
     [item] = store.items(script_mod.CITY)
     assert item.kind == "merge_held"
     assert item.default == {"applied": "written_as_own_story", "beat_id": own_id}
+    assert [(r["claim_id"], r["status"], r["existing_claim_id"])
+            for r in item.shown["claim_disposition"]] == [
+        ("c01", "matched_by_words", "c01"), ("c02", "unmatched", None),
+        ("c03", "matched_by_words", "c02"),
+    ]
     defaults = [e.data for e in snap.events if e.message == "hold_default"]
     assert defaults == [{"kind": "merge_held", "story_slug": script_mod.STORY_SLUG,
                          "applied": "written_as_own_story", "beat_id": own_id}]
+
+
+def test_a_held_story_left_short_by_its_already_told_facts_is_left_out(tmp_path):
+    """The same held anecdote: once its two already-told claims are set aside, one is
+    left, below an anecdote's two, so nothing is written and the item says why."""
+    _chunks, data_root, store, job, client = _held_merge_job(tmp_path, extra_author=0)
+
+    run.run_job(job.id, store, client, data_root=data_root)
+
+    assert store.snapshot(job.id).status == "committed"
+    assert [r["beat_id"] for r in script_mod.engine_records(data_root)] == [
+        script_mod.ORIGINS_ID, script_mod.VISITING_ID
+    ]
+    [item] = store.items(script_mod.CITY)
+    assert item.default["applied"] == "left_out"
 
 
 def test_a_held_merge_below_its_arc_minimum_is_left_out_and_recorded(tmp_path):

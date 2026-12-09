@@ -210,6 +210,35 @@ def test_refused_once_is_restated_by_the_author_with_the_reason_quoted_back():
     )
 
 
+def test_a_restate_is_shown_its_storys_other_claims_so_it_never_repeats_them():
+    """A restated claim is rewritten from the whole passage, so it can grow into a
+    fact another claim of its story already states (a list item restated as the
+    whole list). The restate is shown the story's other claims and told never to
+    state them again. Mutant: the other claims left out of the prompt."""
+    unit = _real_unit()
+    fabricated = {**COMPLETED_CLAIM, "text": "The Guggenheim building was finished in 1961."}
+    drafts = [_draft(unit, "c01", ADDRESS_CLAIM), _draft(unit, "c02", fabricated)]
+    mock = _armed_mock(
+        {
+            judge_claims.judge_custom_id(unit, "c01", 1): _entailed(kind="state"),
+            judge_claims.judge_custom_id(unit, "c02", 1): _refused("the year looks wrong"),
+            judge_claims.rejudge_custom_id(unit, "c02"): _refused("the span says 1959"),
+            judge_claims.restate_custom_id(unit, "c02"): _restated(COMPLETED_CLAIM),
+            judge_claims.judge_custom_id(unit, "c02", 2): _entailed(kind="event"),
+        },
+        unit,
+    )
+    recorder = _RecordingBatchClient(mock)
+
+    judge_claims.judge_claims(_story(["c01", "c02"]), drafts, unit, recorder)
+
+    restate_prompt = next(
+        call for call in recorder.batch_calls if call["phase"] == "P1"
+    )["prompts"][0][1]
+    assert "already state these facts" in restate_prompt
+    assert ADDRESS_CLAIM["text"] in restate_prompt
+
+
 class _RecordingBatchClient:
     """Records every complete_batch() call's exact keyword arguments."""
 

@@ -43,6 +43,7 @@ import re
 import shutil
 import sys
 from collections import Counter
+from dataclasses import dataclass
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -83,13 +84,17 @@ def _city_sha256(city_dir: Path) -> str:
     return _sha256(b"\0".join(parts))
 
 
-def _write_json_atomic(path: Path, payload: object) -> None:
+def _write_text_atomic(path: Path, text: str) -> None:
     """Write to a temporary name and rename, so a crash never leaves a
-    half-written phase file that a resume would trust."""
+    half-written file that a resume would trust."""
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(path.name + ".tmp")
-    tmp.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+    tmp.write_text(text, encoding="utf-8")
     tmp.replace(path)
+
+
+def _write_json_atomic(path: Path, payload: object) -> None:
+    _write_text_atomic(path, json.dumps(payload, ensure_ascii=False))
 
 
 def _print_event(kind: str, payload: dict) -> None:
@@ -379,6 +384,22 @@ class _PrintingStore(jobs.IngestJobStore):
             print(f"queued {item.kind} {item.story_slug} -> {path}")
         return item
 
+    def withdraw(self, job_id: str, from_phase: str):
+        """Withdraw in memory and in the held file: a resumed process holds none of
+        the earlier process's items in memory, only the file."""
+        gone = super().withdraw(job_id, from_phase)
+        path = self.held_path(job_id)
+        if path.is_file():
+            kept = [
+                line for line in path.read_text(encoding="utf-8").splitlines()
+                if line.strip()
+                and not jobs.withdrawn_by(
+                    (item := json.loads(line))["job_id"], item.get("phase"), job_id, from_phase
+                )
+            ]
+            _write_text_atomic(path, "".join(f"{line}\n" for line in kept))
+        return gone
+
 
 #: The rule a left-out story's last hold names, from its reason's first word.
 _RULE_OF_REASON: tuple[tuple[str, str], ...] = (
@@ -401,20 +422,35 @@ def _rule(reason: str) -> str:
     return text.split(":", 1)[0].split(" ", 1)[0] or "unknown"
 
 
-def story_fates(snap: jobs.IngestJob, events: list[tuple[str, dict]]) -> list[str]:
+@dataclass(frozen=True)
+class StoryFates:
+    """What became of every story a job produced, one row per story in story order.
+
+    Each row: `unit`, `story_slug`, `place`, `fate` (`written`, `held`, `folded` or
+    `left_out`), `beat_id` (the written or held beat, else None), and for a left-out
+    story the `rule` and `reason` its last hold names."""
+
+    rows: list[dict]
+    #: New beats the job wrote that no produced story claimed.
+    unclaimed_beats: int
+
+
+def story_fate_rows(snap: jobs.IngestJob, events: list[tuple[str, dict]]) -> StoryFates:
     """What became of every story P2 produced (owner, 2026-10-01: rules must not kill good
-    stories unseen): written (and how many of those are held), folded into a beat the
-    corpus already had, or left out — each left-out story with the rule its last hold
-    names. Written = a beat the job made new (P6 `new`) that is in the final file. Each
-    produced story claims ONE such beat id — its own `city/place/slug`, else the
-    `-2`, `-3` ... the job gives a second same-slug story at a place (`run._free_slug`) — so
-    two stories never share a fate, and the fates always add up to `produced`."""
+    stories unseen): written (held or not), folded into a beat the corpus already had, or
+    left out — each left-out story with the rule its last hold names. Written = a beat the
+    job made new (P6 `new`) that is in the final file. Each produced story claims ONE such
+    beat id — its own `city/place/slug`, else the `-2`, `-3` ... the job gives a second
+    same-slug story at a place (`run._free_slug`) — so two stories never share a fate, and
+    the fates always add up to the stories produced."""
     # P3's story list is the final one (an omission re-ask adds stories P2 never had).
     source = snap.phases.get("P3") if (snap.phases.get("P3") or {}).get("stories") else None
     source = source or snap.phases.get("P2") or {}
-    stories = [s for listed in (source.get("stories") or {}).values() for s in listed]
+    stories = [
+        (unit, s) for unit, listed in (source.get("stories") or {}).items() for s in listed
+    ]
     if not stories:
-        return []
+        return StoryFates(rows=[], unclaimed_beats=0)
     # A story P3 left with no surviving claim never reaches P4: its claims were refused,
     # possibly in an earlier run of the job (a replay resumes after P3, so no event).
     no_claims = {
@@ -436,11 +472,11 @@ def story_fates(snap: jobs.IngestJob, events: list[tuple[str, dict]]) -> list[st
 
     # Exact ids first, so a story whose own slug ends in "-2" keeps its beat.
     taken: dict[int, str] = {}
-    for index, story in enumerate(stories):
+    for index, (_unit, story) in enumerate(stories):
         if beat_id(story, 1) in available:
             taken[index] = beat_id(story, 1)
             available.discard(taken[index])
-    for index, story in enumerate(stories):
+    for index, (_unit, story) in enumerate(stories):
         if index in taken:
             continue
         for n in range(2, 100):
@@ -448,9 +484,6 @@ def story_fates(snap: jobs.IngestJob, events: list[tuple[str, dict]]) -> list[st
                 taken[index] = beat_id(story, n)
                 available.discard(taken[index])
                 break
-    written = {
-        index: bool((by_id[bid].get("review") or {}).get("held")) for index, bid in taken.items()
-    }
     absorbed = {d.get("story_slug") for m, d in events if m == "merge_absorbed"}
     last_reason: dict[str, str] = {}
     for message, data in events:
@@ -461,40 +494,45 @@ def story_fates(snap: jobs.IngestJob, events: list[tuple[str, dict]]) -> list[st
             last_reason[slug] = "; ".join(data.get("errors") or [])
         elif message == "hold_default" and data.get("applied") == "left_out":
             last_reason.setdefault(data.get("story_slug", ""), str(data.get("why", "")))
-    left_out: list[tuple[str, str, str]] = []
-    folded = 0
-    for index, story in enumerate(stories):
+    rows: list[dict] = []
+    for index, (unit, story) in enumerate(stories):
         slug = story.get("story_slug", "")
-        if index in written:
-            continue
-        if slug in absorbed:
-            folded += 1
-            continue
-        if slug in no_claims and slug not in last_reason:
-            left_out.append(
-                ("claim_check", slug, "every claim refused at the claim check (P3)")
-            )
-            continue
-        reason = last_reason.get(slug, "")
-        left_out.append((_rule(reason) if reason else "unknown", slug, reason))
-    by_rule = Counter(rule for rule, _slug, _reason in left_out)
-    held = sum(written.values())
-    accounted = len(written) + folded + len(left_out)
+        row = {"unit": unit, "story_slug": slug, "place": story.get("place", ""),
+               "fate": "left_out", "beat_id": None, "rule": None, "reason": None}
+        if index in taken:
+            held = bool((by_id[taken[index]].get("review") or {}).get("held"))
+            row.update(fate="held" if held else "written", beat_id=taken[index])
+        elif slug in absorbed:
+            row["fate"] = "folded"
+        elif slug in no_claims and slug not in last_reason:
+            row.update(rule="claim_check", reason="every claim refused at the claim check (P3)")
+        else:
+            reason = last_reason.get(slug, "")
+            row.update(rule=_rule(reason) if reason else "unknown", reason=reason)
+        rows.append(row)
+    return StoryFates(rows=rows, unclaimed_beats=len(available))
+
+
+def story_fates(snap: jobs.IngestJob, events: list[tuple[str, dict]]) -> list[str]:
+    """The summary's lines for `story_fate_rows`: the counts per fate, and each left-out
+    story with the rule that stopped it."""
+    fates = story_fate_rows(snap, events)
+    if not fates.rows:
+        return []
+    count = Counter(row["fate"] for row in fates.rows)
+    left_out = [row for row in fates.rows if row["fate"] == "left_out"]
+    by_rule = Counter(row["rule"] for row in left_out)
+    written = count["written"] + count["held"]
     return [
         *(
-            [f"stories: MISMATCH produced={len(stories)} accounted={accounted}"]
-            if accounted != len(stories)
+            [f"stories: {fates.unclaimed_beats} new beat(s) matched no produced story"]
+            if fates.unclaimed_beats
             else []
         ),
-        *(
-            [f"stories: {len(available)} new beat(s) matched no produced story"]
-            if available
-            else []
-        ),
-        f"stories: produced={len(stories)} written={len(written)} (held={held}) "
-        f"folded={folded} left_out={len(left_out)} by_rule: "
+        f"stories: produced={len(fates.rows)} written={written} (held={count['held']}) "
+        f"folded={count['folded']} left_out={len(left_out)} by_rule: "
         + (" ".join(f"{rule}={n}" for rule, n in sorted(by_rule.items())) or "none"),
-        *(f"  left out [{rule}] {slug}: {reason}" for rule, slug, reason in left_out),
+        *(f"  left out [{r['rule']}] {r['story_slug']}: {r['reason']}" for r in left_out),
     ]
 
 

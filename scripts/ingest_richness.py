@@ -159,12 +159,12 @@ def build(
             words = len(match_words[stop["stop"]].split())
             sides = {"book_matched": book_prompt(stop["place"], story["title"], text, words)}
         for side, prompt in sides.items():
-            _safe_out(out / side / f"{stop['stop']}.txt").write_text(prompt)
+            safe_out(out / side / f"{stop['stop']}.txt").write_text(prompt)
         picked[stop["stop"]] = {
             "place": stop["place"], "story": story["title"], "claims": len(judged),
             "in_windows": sum(_in_windows(c, stop["windows"]) for c in judged),
         }
-    _safe_out(out / f"picked_{book}.json").write_text(json.dumps(picked, indent=1,
+    safe_out(out / f"picked_{book}.json").write_text(json.dumps(picked, indent=1,
                                                                 ensure_ascii=False))
     return picked
 
@@ -218,7 +218,7 @@ def tally(key: Mapping[str, Mapping[str, str]], rulings: Mapping[str, Sequence[M
             "majority": majority}
 
 
-def _safe_out(path: Path) -> Path:
+def safe_out(path: Path) -> Path:
     """Refuse a path inside the repository but outside git-ignored data-ingest/."""
     resolved = path.resolve()
     inside = resolved.is_relative_to(REPO_ROOT)
@@ -268,15 +268,15 @@ def main(argv: list[str] | None = None) -> int:
         sides = _named_files(args.side)
         places = {s["stop"]: s["place"] for s in stops}
         packet, key = pair_packet(sides, places, args.seed)
-        _safe_out(args.out).write_text(json.dumps(packet, indent=1, ensure_ascii=False))
-        _safe_out(args.out.with_suffix(".key.json")).write_text(json.dumps(key, indent=1))
+        safe_out(args.out).write_text(json.dumps(packet, indent=1, ensure_ascii=False))
+        safe_out(args.out.with_suffix(".key.json")).write_text(json.dumps(key, indent=1))
         print(f"{len(packet)} stops -> {args.out} (+ key)")
         for name, answers in sorted(sides.items()):
             print(f"mean words {name}: {json.dumps(mean_words(answers))}")
         return 0
 
     result = tally(json.loads(args.key.read_text()), _named_files(args.ruling))
-    _safe_out(args.out).write_text(json.dumps(result, indent=1))
+    safe_out(args.out).write_text(json.dumps(result, indent=1))
     print(json.dumps(result["votes"]), json.dumps(result["majority"]))
     return 0
 

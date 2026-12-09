@@ -321,6 +321,43 @@ def lift_run(
     return found
 
 
+def sentence_bounds(text: str) -> list[tuple[int, int]]:
+    """The (start, end) bounds of every sentence of `text`, in order, split the way
+    `_sentence_at` splits; blank stretches are left out."""
+    bounds, begin = [], 0
+    for stop in _SENTENCE_END.finditer(text):
+        bounds.append((begin, stop.end()))
+        begin = stop.end()
+    bounds.append((begin, len(text)))
+    return [(b, e) for b, e in bounds if text[b:e].strip()]
+
+
+def lift_runs(
+    text: str, source: str, run_length: int, context: Sequence[str] = ()
+) -> list[dict[str, Any]]:
+    """Every lift `lift_run` finds in `text` against `source`, not only the first:
+    each found run is masked out of `text` and the measure runs again. Each entry is
+    `lift_run`'s, plus `sentences`: the (start, end) bounds in `text` of every
+    sentence the run sits in, so a caller can name or drop exactly those."""
+    found_all: list[dict[str, Any]] = []
+    masked = text
+    for _ in range(16):
+        found = lift_run(masked, source, run_length, context)
+        if found is None:
+            break
+        bounds = []
+        for piece in found["text"].split(" … "):
+            cased = _cased_run(piece, masked)
+            if cased is None:
+                continue
+            bounds.append(_sentence_at(text, cased.start(), cased.end()))
+            masked = masked[: cased.start()] + _MASK * len(cased.group(0)) + masked[cased.end() :]
+        if not bounds:
+            break
+        found_all.append({**found, "sentences": sorted(set(bounds))})
+    return found_all
+
+
 def slug(name: str) -> str:
     """NFKD-fold, lowercase, collapse every run of non-[a-z0-9] to one '-',
     strip leading/trailing '-'. Kebab-case.

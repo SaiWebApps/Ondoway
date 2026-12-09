@@ -390,6 +390,59 @@ def test_every_new_review_item_is_written_to_the_held_sidecar_as_it_is_queued(tm
     assert lines[0]["item_id"] == jobs.shown_hash(held)
 
 
+def test_a_resume_withdraws_the_items_its_rerun_phases_had_queued(tmp_path):
+    """An item queued by a phase that a resume runs again is stale: the phase will
+    queue what still needs a person. Withdrawing from P6 drops this job's P6 and P7
+    items, from memory and from the held file; its P4 item and another job's items
+    stay."""
+    store = ingest_job._PrintingStore(tmp_path / "new_york" / "jobs")
+    job, other = (
+        store.create(city="new_york", source={"kind": "book", "chunk_dir": "x"}, as_of=2022,
+                     rights_basis="owned_copy")
+        for _ in range(2)
+    )
+    for job_id, phase, reason in (
+        (job.id, "P4", "lift"), (job.id, "P6", "merge"), (job.id, "P7", "arc"),
+        (other.id, "P6", "other job"),
+    ):
+        store.queue(
+            job_id=job_id, city="new_york", kind="narration_held", story_slug=reason,
+            place="P", reason=reason, shown={"reason": reason, "job": job_id},
+            held_back={"claims": 1, "duration_sec": 0}, phase=phase,
+        )
+
+    store.withdraw(job.id, "P6")
+
+    assert sorted(i.reason for i in store.items("new_york")) == ["lift", "other job"]
+    sidecar = tmp_path / "new_york" / "held" / f"{job.id}.jsonl"
+    on_disk = [json.loads(line)["reason"] for line in sidecar.read_text().splitlines()]
+    assert on_disk == ["lift"]
+
+    # A new process sees only the file: withdrawing there clears it the same way.
+    fresh = ingest_job._PrintingStore(tmp_path / "new_york" / "jobs")
+    store.queue(
+        job_id=job.id, city="new_york", kind="new_place", story_slug="s", place="P",
+        reason="again", shown={"reason": "again"}, held_back={"claims": 1}, phase="P6",
+    )
+    fresh.withdraw(job.id, "P4")
+    assert sidecar.read_text() == ""
+
+
+def test_only_an_item_with_no_safe_default_waits_for_a_person():
+    """A story the job already settled (left out, or written as its own story) is a
+    record, not a decision: the pile a person works through holds only items with no
+    default applied and no decision yet."""
+    store = jobs.IngestJobStore()
+    for reason, default in (("left out", {"applied": "left_out"}), ("new place", None)):
+        store.queue(
+            job_id="j", city="new_york", kind="new_place", story_slug=reason, place="P",
+            reason=reason, shown={"reason": reason}, held_back={"claims": 1}, default=default,
+        )
+
+    assert [i.reason for i in store.for_review("new_york")] == ["new place"]
+    assert len(store.items("new_york")) == 2
+
+
 class _UsageOf:
     def __init__(self, i: int, o: int) -> None:
         self.input_tokens, self.output_tokens = i, o

@@ -580,6 +580,19 @@ ingest-job-summary: ## Re-print a finished book-engine job's summary from its di
 	@$(PREFLIGHT) --label ingest-job-summary $(PRE_PY)
 	@$(LOCAL_EXEC) uv run python scripts/ingest_job.py --city $(CITY) --data-root "$(DATA_ROOT)" --summary-of $(JOB)
 
+ingest-match-build: ## Write the cross-book matching checker's files from a scratch folder ($0, read-only on the folder). Usage: make ingest-match-build CITY=new_york DATA_ROOT=data-ingest/sandboxes/ues-match OUT=data-ingest/sandboxes/ues-match/check
+	@test -n "$(CITY)" || { echo "ERROR: CITY is required." >&2; exit 2; }
+	@test -n "$(DATA_ROOT)" || { echo "ERROR: DATA_ROOT (the scratch folder the jobs wrote) is required." >&2; exit 2; }
+	@test -n "$(OUT)" || { echo "ERROR: OUT (under data-ingest/) is required." >&2; exit 2; }
+	@$(PREFLIGHT) --label ingest-match-build $(PRE_PY)
+	@$(LOCAL_EXEC) uv run python scripts/ingest_match_check.py build --city $(CITY) --data-root "$(DATA_ROOT)" --out "$(OUT)"
+
+ingest-match-tally: ## Report the matching test's bars from the checker's labels and the owner's answers in OUT ($0). Usage: make ingest-match-tally OUT=<build dir> BOOKS="Books/new_york/moon-nyc-walks Books/new_york/frommers-nyc-2024 ..."
+	@test -n "$(OUT)" || { echo "ERROR: OUT (the build dir) is required." >&2; exit 2; }
+	@test -n "$(BOOKS)" || { echo "ERROR: BOOKS (the full run's book dirs) is required." >&2; exit 2; }
+	@$(PREFLIGHT) --label ingest-match-tally $(PRE_PY)
+	@$(LOCAL_EXEC) uv run python scripts/ingest_match_check.py tally --out "$(OUT)" $(foreach b,$(BOOKS),--full-book $(b))
+
 # ════════════════════════════════════════════════════════════════════════════
 #  DATABASE
 # ════════════════════════════════════════════════════════════════════════════
