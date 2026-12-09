@@ -9,8 +9,8 @@ decisions.sdk_shapes), and claude-opus-5 and claude-sonnet-5 think by
 default, so a call's output budget is spent on thinking FIRST and the
 answer gets the remainder: 4,013 tokens of text and 3,987 of thinking in
 that call (measured with `make ingest-batch ARGS=--text-tokens`).
-claude-haiku-4-5 does not think unless asked, so the Haiku phases (P3
-verdicts, P5 verdicts) keep their small caps.
+claude-haiku-4-5 does not think unless asked, so the Haiku phase (P3
+verdicts) keeps its small cap; the P5 verdicts run on Sonnet and leave room.
 
 The floors below are this session's arithmetic on that measurement (a cap is
 a ceiling; spend is billed on tokens produced, so a high cap costs only in
@@ -33,6 +33,9 @@ def test_the_opus_and_sonnet_phases_leave_room_for_thinking_plus_the_answer():
     assert judge_claims.P3_RESTATE_MAX_TOKENS >= 8_000
     assert narrate.P4_MAX_TOKENS >= 16_000
     assert merge.P6_MAX_TOKENS >= 16_000
+    # A sentence verdict is short, but Sonnet thinks first: with 400 it once spent
+    # the whole budget thinking and answered nothing.
+    assert judge_narration.P5_MAX_TOKENS >= 8_000
 
 
 def test_the_omission_check_can_list_a_whole_passages_uncarried_facts():
@@ -41,9 +44,8 @@ def test_the_omission_check_can_list_a_whole_passages_uncarried_facts():
 
 def test_the_haiku_verdict_caps_stay_small():
     """A verdict is a boolean, a sentence and a kind; Haiku does not think
-    unless asked, so these need no thinking headroom."""
+    unless asked, so this needs no thinking headroom."""
     assert judge_claims.P3_MAX_TOKENS <= 1_000
-    assert judge_narration.P5_MAX_TOKENS <= 1_000
 
 
 def test_plan_rows_price_the_expected_output_not_the_cap():
@@ -79,4 +81,7 @@ def test_plan_rows_price_the_expected_output_not_the_cap():
     assert all(row.expected_output_tokens == merge.P6_EXPECTED_OUTPUT_TOKENS
                for row in merge.P6_PLAN)
     assert judge_claims.P3_PLAN[0].expected_output_tokens == judge_claims.P3_MAX_TOKENS
-    assert judge_narration.P5_PLAN[0].expected_output_tokens == judge_narration.P5_MAX_TOKENS
+    assert judge_narration.P5_EXPECTED_OUTPUT_TOKENS < judge_narration.P5_MAX_TOKENS
+    assert judge_narration.P5_PLAN[0].expected_output_tokens == (
+        judge_narration.P5_EXPECTED_OUTPUT_TOKENS
+    )

@@ -43,8 +43,13 @@ from src.ingest.narrate import (
     resolved_claim_texts,
 )
 
-#: Output tokens requested for one P5 verdict — a boolean and a sentence.
-P5_MAX_TOKENS: int = 400
+#: Output tokens requested for one P5 verdict — a boolean and a sentence, after
+#: the thinking the narration judge's Sonnet does first (tests/test_ingest_output_caps.py).
+P5_MAX_TOKENS: int = 8_000
+
+#: What the estimate prices per verdict — a projection: most verdicts are a short
+#: answer with no thinking, a few think first.
+P5_EXPECTED_OUTPUT_TOKENS: int = 400
 
 #: Characters of the claims hash that identify a narration inside a Batch
 #: API custom_id (`n{hash}-s{index}-j{attempt}` stays far under 64).
@@ -86,7 +91,7 @@ P5_PLAN: tuple[llm.PhaseCall, ...] = (
         role="narration_judge",
         calls_per_unit=1,
         overhead_tokens=max(1, len(prompts.JUDGE_SENTENCE_PROMPT) // 4),
-        expected_output_tokens=P5_MAX_TOKENS,
+        expected_output_tokens=P5_EXPECTED_OUTPUT_TOKENS,
     ),
     llm.PhaseCall(
         phase="P4",
@@ -100,7 +105,7 @@ P5_PLAN: tuple[llm.PhaseCall, ...] = (
         role="narration_judge",
         calls_per_unit=1,
         overhead_tokens=max(1, len(prompts.JUDGE_SENTENCE_PROMPT) // 4),
-        expected_output_tokens=P5_MAX_TOKENS,
+        expected_output_tokens=P5_EXPECTED_OUTPUT_TOKENS,
     ),
 )
 
