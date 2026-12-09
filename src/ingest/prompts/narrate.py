@@ -65,6 +65,7 @@ NARRATE_PROMPT = (
     f"{_VOICE_RULES}\n\n"
     "Answer as JSON only, matching this shape exactly:\n"
     f"{_NARRATION_SHAPE}\n\n"
+    "{told}"
     "{book_phrases}"
     "Claims:\n{claims}"
 )
@@ -97,13 +98,31 @@ def _book_phrase_lines(book_phrases: Sequence[str]) -> str:
     )
 
 
+def _told_lines(told: Sequence[str]) -> str:
+    """Facts another story already tells at the place, for the writer not to retell;
+    "" when there are none."""
+    if not told:
+        return ""
+    lines = "\n".join(f"- {text}" for text in told)
+    return (
+        "Already told at this place by another story. Tell only what the claims below "
+        f"add, and never tell these again:\n{lines}\n\n"
+    )
+
+
 def render_narrate(
-    place: str, title: str, claim_texts: list[str], book_phrases: Sequence[str] = ()
+    place: str,
+    title: str,
+    claim_texts: list[str],
+    book_phrases: Sequence[str] = (),
+    told: Sequence[str] = (),
 ) -> str:
     """Render NARRATE_PROMPT over the story's claim texts (str.replace), with the
-    claims' phrases that are the book's own words when there are any."""
+    claims' phrases that are the book's own words and the facts already told at the
+    place, when there are any."""
     rendered = NARRATE_PROMPT.replace("{place}", place)
     rendered = rendered.replace("{title}", title)
+    rendered = rendered.replace("{told}", _told_lines(told))
     rendered = rendered.replace("{book_phrases}", _book_phrase_lines(book_phrases))
     return rendered.replace("{claims}", _claim_lines(claim_texts))
 
@@ -120,6 +139,7 @@ NARRATE_REDO_PROMPT = (
     f"{_VOICE_RULES}\n\n"
     "Answer as JSON only, matching this shape exactly:\n"
     f"{_NARRATION_SHAPE}\n\n"
+    "{told}"
     "{book_phrases}"
     "Claims:\n{claims}"
 )
@@ -132,6 +152,7 @@ def render_narrate_redo(
     narration: str,
     problems: list[str],
     book_phrases: Sequence[str] = (),
+    told: Sequence[str] = (),
 ) -> str:
     """Render NARRATE_REDO_PROMPT, quoting the refused text and every
     problem back verbatim.
@@ -145,6 +166,7 @@ def render_narrate_redo(
     rendered = rendered.replace("{title}", title)
     rendered = rendered.replace("{narration}", narration)
     rendered = rendered.replace("{problems}", "\n".join(f"- {problem}" for problem in problems))
+    rendered = rendered.replace("{told}", _told_lines(told))
     rendered = rendered.replace("{book_phrases}", _book_phrase_lines(book_phrases))
     return rendered.replace("{claims}", _claim_lines(claim_texts))
 
@@ -259,6 +281,7 @@ NARRATE_REVISE_PROMPT = (
     f"{_VOICE_RULES}\n\n"
     "Answer as JSON only, matching this shape exactly:\n"
     f"{_NARRATION_SHAPE}\n\n"
+    "{told}"
     "{book_phrases}"
     "Claims:\n{claims}"
 )
@@ -271,6 +294,7 @@ def render_narrate_revise(
     narration: str,
     refusals: list[tuple[str, str]],
     book_phrases: Sequence[str] = (),
+    told: Sequence[str] = (),
 ) -> str:
     """Render NARRATE_REVISE_PROMPT, quoting each refused sentence and the
     judge's reason back verbatim.
@@ -285,5 +309,6 @@ def render_narrate_revise(
     rendered = rendered.replace("{narration}", narration)
     lines = "\n".join(f'- "{sentence}": {reason}' for sentence, reason in refusals)
     rendered = rendered.replace("{refusals}", lines)
+    rendered = rendered.replace("{told}", _told_lines(told))
     rendered = rendered.replace("{book_phrases}", _book_phrase_lines(book_phrases))
     return rendered.replace("{claims}", _claim_lines(claim_texts))

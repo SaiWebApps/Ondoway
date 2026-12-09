@@ -495,8 +495,10 @@ def test_a_held_merge_is_a_queue_item_and_nothing_of_it_reaches_disk(tmp_path):
     assert item.shown["narration"] == script_mod.NARRATION
     assert item.shown["judge_story"] == "new"
     assert "disagree" in item.reason
+    # Ranked by what the corpus is missing: two claims the signature found already
+    # told are not.
     assert item.held_back == {
-        "claims": 3, "duration_sec": narrate.duration_sec(script_mod.NARRATION)
+        "claims": 1, "duration_sec": narrate.duration_sec(script_mod.NARRATION)
     }
     assert item.decision is None
 
@@ -1254,6 +1256,56 @@ def test_a_fold_into_a_saved_story_binds_over_every_source_it_now_cites(tmp_path
     assert len(folded["sources"]) == 2
     assert all("span" not in s for s in folded["sources"])
     assert model.validate(records, chunks_root=chunks.parent) == []
+
+
+def test_a_story_whose_claim_repeats_part_of_a_told_one_is_told_without_that_part(tmp_path):
+    """A `partly` claim stays with its story, and the story is narrated again told
+    which facts are already told at the place, so the listener does not hear that part
+    twice. Mutant: the already-told list left out of the narrator's prompt."""
+    chunks = script_mod.chunk_dir(tmp_path)
+    data_root = script_mod.data_dir(tmp_path)
+    script_mod.seed_beats(data_root, script_mod.existing_records())
+    store = jobs.IngestJobStore()
+    job = _book_job(store, chunks)
+    unit = script_mod.unit(chunks)
+    _events, sink = _sink_and_events()
+    scripted = script_mod.script(unit)
+    title = "Rebay's museum before the spiral"  # its own slug, not the origins beat's
+    scripted["answers"]["author"][0] = script_mod._author({"stories": [{
+        "title": title, "place": script_mod.PLACE, "beat_type": "anecdote",
+        "lenses": ["hidden_history", "visual_art"], "claim_ids": ["c01", "c02", "c03"],
+        "enrichment": script_mod.ENRICHMENT,
+    }]})
+    retold = (
+        "In 1939 Hilla Rebay ran a temporary museum for him on 54th Street, named for "
+        "non-objective painting."
+    )
+    scripted["answers"]["author"].append(script_mod.narration_answer(retold))
+    scripted["batch_answers"].update(script_mod.sentence_verdicts(
+        [script_mod.OPENED_1939["text"], script_mod.COMPLETED["text"]], retold
+    ))
+    scripted["answers"]["merge_judge"] = [script_mod.merge_answer("new", "", [
+        _claim_verdict("c01", "same", "b1.c01", "his sixties", "his sixties"),
+        _claim_verdict("c02", "new", reason="no claim mentions 1939"),
+        _claim_verdict("c03", "partly", "b1.c02"),
+    ])]
+    prompts_seen: list[str] = []
+
+    class _Seeing(llm.MockClient):
+        def complete(self, role, prompt, schema, *, phase, max_tokens):
+            prompts_seen.append(prompt)
+            return super().complete(role, prompt, schema, phase=phase, max_tokens=max_tokens)
+
+    run.run_job(job.id, store, _Seeing(sink, **scripted), data_root=data_root)
+
+    snap = store.snapshot(job.id)
+    assert snap.status == "committed", snap.error
+    rerun_prompt = prompts_seen[-1]
+    assert "Already told at this place" in rerun_prompt
+    assert script_mod.COMPLETED["text"] in rerun_prompt.split("Already told at this place")[1]
+    own = script_mod.engine_records(data_root)[2]
+    assert [c["claim_id"] for c in own["claims"]] == ["c02", "c03"]
+    assert own["narration"]["text"] == retold
 
 
 def test_a_new_story_too_small_after_folding_is_queued_and_a_fully_folded_one_vanishes(
@@ -2409,10 +2461,10 @@ def test_a_rerun_shows_the_narrator_its_sources_judgments_and_hashes_as_p7_does(
 # ── ADR-0005: every hold gets its safe default inside the job ───────────────
 
 
-def _held_merge_job(tmp_path, *, extra_author: int = 1):
+def _held_merge_job(tmp_path, *, extra_author: int = 1, beat_type: str = "anecdote"):
     """The held-merge setup: a judge calling all three claims new, which the
-    signature contradicts. `extra_author` narrations are scripted for the
-    default's re-narration of the story as its own beat."""
+    signature contradicts for c01 and c03. `extra_author` narrations are scripted for
+    the default's re-narration of the story as its own beat."""
     chunks = script_mod.chunk_dir(tmp_path)
     data_root = script_mod.data_dir(tmp_path)
     script_mod.seed_beats(data_root, script_mod.existing_records())
@@ -2421,8 +2473,20 @@ def _held_merge_job(tmp_path, *, extra_author: int = 1):
     unit = script_mod.unit(chunks)
     _events, sink = _sink_and_events()
     scripted = script_mod.script(unit)
+    scripted["answers"]["author"][0] = script_mod._author({"stories": [{
+        "title": script_mod.STORY_TITLE, "place": script_mod.PLACE, "beat_type": beat_type,
+        "lenses": ["hidden_history", "visual_art"], "claim_ids": ["c01", "c02", "c03"],
+        "enrichment": script_mod.ENRICHMENT,
+    }]})
+    one_claim = (
+        "In 1939 Hilla Rebay ran a temporary museum for him on 54th Street, named for "
+        "non-objective painting."
+    )
     scripted["answers"]["author"].extend(
-        script_mod.narration_answer() for _ in range(extra_author)
+        script_mod.narration_answer(one_claim) for _ in range(extra_author)
+    )
+    scripted["batch_answers"].update(
+        script_mod.sentence_verdicts([script_mod.OPENED_1939["text"]], one_claim)
     )
     scripted["answers"]["merge_judge"] = [
         script_mod.merge_answer(
@@ -2435,11 +2499,13 @@ def _held_merge_job(tmp_path, *, extra_author: int = 1):
 
 def test_a_held_merge_is_written_as_its_own_story_by_default(tmp_path):
     """ADR-0005: the held story is written as a beat of its own — the claims
-    the corpus does not hold (here all three), re-narrated — under a slug
-    of its own (the origins beat already has this one), never folded. The
-    item is still queued, as the audit record of what was defaulted.
-    Mutant: the merge default removed (nothing written)."""
-    chunks, data_root, store, job, client = _held_merge_job(tmp_path)
+    the corpus does not hold, re-narrated — under a slug of its own (the origins
+    beat already has this one), never folded. A claim the word check matched to a
+    claim already told is not written again: writing it would tell the fact twice,
+    or tell two values for it. The item is still queued, as the audit record of
+    what was defaulted. Mutants: the merge default removed (nothing written); the
+    matched claims written."""
+    chunks, data_root, store, job, client = _held_merge_job(tmp_path, beat_type="sidebar")
 
     run.run_job(job.id, store, client, data_root=data_root)
 
@@ -2451,15 +2517,35 @@ def test_a_held_merge_is_written_as_its_own_story_by_default(tmp_path):
         script_mod.ORIGINS_ID, script_mod.VISITING_ID, own_id
     ]
     own = records[2]
-    assert [c["text"] for c in own["claims"]] == [c["text"] for c in script_mod.CLAIMS]
+    assert [c["text"] for c in own["claims"]] == [script_mod.OPENED_1939["text"]]
     assert own["review"]["held"] is False
     assert model.validate(records, chunks_root=chunks.parent) == []
     [item] = store.items(script_mod.CITY)
     assert item.kind == "merge_held"
     assert item.default == {"applied": "written_as_own_story", "beat_id": own_id}
+    assert [(r["claim_id"], r["status"], r["existing_claim_id"])
+            for r in item.shown["claim_disposition"]] == [
+        ("c01", "matched_by_words", "c01"), ("c02", "unmatched", None),
+        ("c03", "matched_by_words", "c02"),
+    ]
     defaults = [e.data for e in snap.events if e.message == "hold_default"]
     assert defaults == [{"kind": "merge_held", "story_slug": script_mod.STORY_SLUG,
                          "applied": "written_as_own_story", "beat_id": own_id}]
+
+
+def test_a_held_story_left_short_by_its_already_told_facts_is_left_out(tmp_path):
+    """The same held anecdote: once its two already-told claims are set aside, one is
+    left, below an anecdote's two, so nothing is written and the item says why."""
+    _chunks, data_root, store, job, client = _held_merge_job(tmp_path, extra_author=0)
+
+    run.run_job(job.id, store, client, data_root=data_root)
+
+    assert store.snapshot(job.id).status == "committed"
+    assert [r["beat_id"] for r in script_mod.engine_records(data_root)] == [
+        script_mod.ORIGINS_ID, script_mod.VISITING_ID
+    ]
+    [item] = store.items(script_mod.CITY)
+    assert item.default["applied"] == "left_out"
 
 
 def test_a_held_merge_below_its_arc_minimum_is_left_out_and_recorded(tmp_path):

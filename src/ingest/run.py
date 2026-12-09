@@ -686,6 +686,18 @@ def join_short_stories(
     return kept, out, events
 
 
+def told_elsewhere(
+    outcome: merge.MergeOutcome | None, beats: Sequence[model.Beat]
+) -> list[str]:
+    """The texts of the claims at the place that a story's `partly` claims repeat in
+    part, each once, in the order the outcome names them."""
+    if outcome is None:
+        return []
+    text_of = {(b.beat_id, c.claim_id): c.text for b in beats for c in b.claims}
+    refs = dict.fromkeys(o.told_at for o in outcome.claims if o.told_at is not None)
+    return [text_of[ref] for ref in refs if ref in text_of]
+
+
 def _story_key(unit: Unit, story: Story) -> str:
     return f"{unit.key}:{story.story_slug}"
 
@@ -725,9 +737,19 @@ def _disposition(
     claims: Sequence[JudgedClaim], outcome: merge.MergeOutcome | None
 ) -> list[dict[str, Any]]:
     decided = {o.claim_id: o for o in (outcome.claims if outcome is not None else [])}
+    by_words = outcome.matched_by_words if outcome is not None else {}
     rows = []
     for claim in claims:
         o = decided.get(claim.draft.claim_id)
+        if claim.draft.claim_id in by_words:
+            # The signature found it already told at the place: never written again.
+            beat_id, existing = by_words[claim.draft.claim_id]
+            rows.append({
+                "claim_id": claim.draft.claim_id, "status": "matched_by_words",
+                "beat_id": beat_id, "existing_claim_id": existing,
+                "applied_claim_id": None, "covered_by": [],
+            })
+            continue
         if o is None or o.outcome == "new":
             status, beat_id, existing = "unmatched", None, None
         elif o.outcome == "covered":
@@ -1271,7 +1293,7 @@ class _Run:
 
     # -- P6 --
     def _rerun(
-        self, beat: model.Beat, publishers: Sequence[str]
+        self, beat: model.Beat, publishers: Sequence[str], told: Sequence[str] = ()
     ) -> tuple[model.Beat | None, str]:
         """P4/P5 again for a beat whose resolved texts changed. `(None,
         reason)` when no judged narration comes back (held at P4 or P5): the
@@ -1287,13 +1309,13 @@ class _Run:
         )
         try:
             draft = narrate.narrate(story, claims, self.client, events=self.emit,
-                                    publishers=publishers, passages=passages)
+                                    publishers=publishers, passages=passages, told=told)
         except BeatHeld as held:
             return None, f"P4: {held.reason}"
         try:
             judged = judge_narration.judge_narration(
                 story, draft, claims, self.client, events=self.emit, publishers=publishers,
-                passages=passages, address_check=True,
+                passages=passages, address_check=True, told=told,
             )
         except BeatHeld as held:
             return None, f"P5: {held.reason}"
@@ -1510,14 +1532,17 @@ class _Run:
                             )
                             continue
                     beat = assemble_record(self.job.city, new_story, kept, narration)
-                    if folds and len(kept) != len(claims):
+                    # Facts another story already tells here, which this story's
+                    # `partly` claims repeat in part: it is told again without them.
+                    told = told_elsewhere(outcome, [*existing, *new_records])
+                    if told or (folds and len(kept) != len(claims)):
                         # With folds present, kept == claims holds IFF the
                         # refusal above fired (every other fold kind drops its
                         # claim from `unmatched`), so the story's content is
                         # exactly what P4/P5 already narrated — and a covered
                         # fold changes no existing beat. Narrating again would
                         # buy a paid call for a byte-identical result.
-                        renarrated, reason = self._rerun(beat, publishers)
+                        renarrated, reason = self._rerun(beat, publishers, told)
                         if renarrated is None:
                             self._hold_story(
                                 unit.key, new_story, kept,

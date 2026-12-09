@@ -295,6 +295,7 @@ def narrate(
     events: llm.EventSink | None = None,
     publishers: Sequence[str] = (),
     passages: Sequence[str] | None = None,
+    told: Sequence[str] = (),
 ) -> NarrationDraft:
     """Write the story's narration from its claims; see the module docstring.
 
@@ -303,7 +304,8 @@ def narrate(
     `passages` are the source chapters the claims come from: the lift gate
     reads them, since a cited span can stop mid-sentence while the claim
     carries the book's words past it (86% of spans did, 2026-09-29). Without
-    them the gate falls back to the spans.
+    them the gate falls back to the spans. `told` are facts another story
+    already tells at the place: the writer is told not to retell them.
     """
     emit = emitter(events)
     texts = resolved_claim_texts(claims)
@@ -311,7 +313,8 @@ def narrate(
     phrases = book_phrases(claims, spans)
 
     text, author_model = ask_author(
-        emit, story, client, prompts.render_narrate(story.place, story.title, texts, phrases)
+        emit, story, client,
+        prompts.render_narrate(story.place, story.title, texts, phrases, told),
     )
     reasons = narration_gates(text, spans, publishers)
     if not reasons:
@@ -325,7 +328,9 @@ def narrate(
         emit,
         story,
         client,
-        prompts.render_narrate_redo(story.place, story.title, texts, text, reasons, phrases),
+        prompts.render_narrate_redo(
+            story.place, story.title, texts, text, reasons, phrases, told
+        ),
     )
     reasons = narration_gates(text, spans, publishers)
     if not reasons:

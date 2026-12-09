@@ -493,8 +493,10 @@ def judge_narration(
     publishers: Sequence[str] = (),
     passages: Sequence[str] | None = None,
     address_check: bool = False,
+    told: Sequence[str] = (),
 ) -> JudgedNarration:
-    """Judge the draft sentence by sentence; see the module docstring.
+    """Judge the draft sentence by sentence; see the module docstring. A revise is
+    told `told`, the facts another story already tells at the place.
 
     Round 1 judges every sentence in one P5 batch. Each refused sentence
     emits `sentence_refused`; if there are any, the AUTHOR is asked ONCE
@@ -539,6 +541,7 @@ def judge_narration(
         prompts.render_narrate_revise(
             story.place, story.title, texts, draft.text, refusals,
             book_phrases(claims, list(passages) if passages else claim_spans(claims)),
+            told,
         ),
         phase="P5",
     )

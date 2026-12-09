@@ -797,6 +797,37 @@ def test_an_update_without_both_values_is_reasked_like_a_conflict():
     ]
 
 
+def test_a_claim_that_repeats_part_of_an_existing_one_keeps_its_story_and_names_it():
+    """`partly`: the existing claim states part of the new one, which says more. The
+    new claim is not folded (that would lose what it adds); it stays with its story,
+    and the outcome names the claim it repeats, so the story is told without that
+    part. Nothing is applied to the existing beats."""
+    claims = [_judged(_fr_unit(), "c01", COMPLETED_FR)]
+    story = _story("A 1959 masterpiece", ["c01"], beat_type="sidebar")
+    existing = _existing()
+    answer = _answer("new", "", [_claim_verdict("c01", "partly", "b1.c02")])
+
+    outcome = merge.merge(story, claims, existing, _armed_judge([answer], claims))
+
+    [claim] = outcome.claims
+    assert (claim.outcome, claim.existing_beat_id, claim.told_at) == (
+        "new", None, (ORIGINS_ID, "c02")
+    )
+    assert outcome.rerun == []
+    assert merge.apply(outcome, existing) == existing
+
+
+def test_a_partly_answer_must_name_a_claim_at_the_place():
+    claims = [_judged(_fr_unit(), "c01", COMPLETED_FR)]
+    handled = merge.handles(_existing())
+    answer = {"story": "new", "beat_id": "", "claims": [
+        _claim_verdict("c01", "partly", "b9.c01")]}
+
+    assert merge.answer_problems(answer, claims, handled) == [
+        "claim c01: existing_claim_id 'b9.c01' is not a claim at this place"
+    ]
+
+
 def test_new_story_is_reported_not_applied():
     """A story no existing beat tells (judge and signature agree) is `new`:
     no claim is matched, the outcome names no beat and no rerun, and

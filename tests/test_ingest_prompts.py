@@ -445,10 +445,12 @@ def test_p6_merge_schema_stays_in_the_structured_output_subset_and_prompt_pins_t
     assert prompts.P6_MERGE_SCHEMA["properties"]["story"]["enum"] == ["same", "new", "supersedes"]
     item = prompts.P6_MERGE_SCHEMA["properties"]["claims"]["items"]
     assert item["properties"]["verdict"]["enum"] == [
-        "new", "same", "conflict", "updated", "covered"
+        "new", "same", "conflict", "updated", "covered", "partly"
     ]
     assert prompts.STORY_VERDICTS == ("same", "new", "supersedes")
-    assert prompts.CLAIM_VERDICTS == ("new", "same", "conflict", "updated", "covered")
+    assert prompts.CLAIM_VERDICTS == (
+        "new", "same", "conflict", "updated", "covered", "partly"
+    )
     assert "A newer source is never right by default" in prompts.MERGE_PROMPT
 
     new_claims = [
@@ -609,6 +611,17 @@ def test_the_merge_prompt_separates_an_update_over_time_from_a_disagreement():
     assert "changes over time" in rules
     assert "beaux-arts" in rules  # two names for one style are two descriptions
     assert "never \"updated\" or \"conflict\"" in rules
+
+
+def test_the_merge_prompt_names_a_claim_that_repeats_part_of_another():
+    """A new claim that states an existing claim's fact and adds more is "partly": it
+    keeps its own story, told without the part already told."""
+    rules = prompts.MERGE_PROMPT
+    assert '"partly" when an existing claim states part of what the new claim states' in rules
+    assert (
+        '"Gustave Eiffel\'s company built the tower, completing it in 1889." is "partly"'
+        in rules
+    )
 
 
 def test_the_merge_prompt_defines_covered_with_an_example_from_another_city():

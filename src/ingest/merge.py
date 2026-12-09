@@ -131,7 +131,7 @@ SIGNATURE_MATCH_MIN: float = CLAIM_DEDUP_THRESHOLD
 SIGNATURE_MIN_SHARED: int = MIN_SHARED_TOKENS
 
 StoryOutcome = Literal["same", "new", "supersedes"]
-ClaimVerdict = Literal["new", "same", "conflict", "updated", "covered"]
+ClaimVerdict = Literal["new", "same", "conflict", "updated", "covered", "partly"]
 ClaimOutcomeKind = Literal["new", "same", "contested", "supersedes", "superseded", "covered"]
 
 _CLAIM_ID_RE = re.compile(r"^c(\d+)$")
@@ -171,6 +171,10 @@ class ClaimOutcome(BaseModel):
     covered_by: tuple[tuple[str, str], ...] = ()
     judgments: tuple[str, ...] = ()
     new_judgments: tuple[str, ...] = ()
+    #: A `partly` answer only: the claim at the place that states part of this one,
+    #: (beat id, claim id). The claim stays `new` with its story, which is told
+    #: without that part.
+    told_at: tuple[str, str] | None = None
 
 
 class MergeOutcome(BaseModel):
@@ -197,6 +201,10 @@ class MergeOutcome(BaseModel):
     #: A held outcome only: the judge's answer per claim, every named claim
     #: with its text, so the reviewer sees what was decided and on what.
     answered: list[dict] = []
+    #: A held outcome only: each claim the signature matched to a claim already at
+    #: the place, by claim id. Writing it with the story would tell the fact twice,
+    #: or tell two values for it.
+    matched_by_words: dict[str, tuple[str, str]] = {}
 
 
 #: The P6 cost-estimate plan, priced PER NEW STORY (estimate it over the
@@ -794,12 +802,17 @@ def _decide_claims(
             )
         )
         new_judgments = tuple(w for w in fresh_words if w in recorded)
-        if verdict == "new":
+        told_at = None
+        if verdict in ("new", "partly"):
             # Nothing to compare, so no value: the judge's fields here are
             # prose (live 2026-09-21) and would be written as stated_value.
             new_value = existing_value = None
             outcome: ClaimOutcomeKind = "new"
             applied = judged.draft.claim_id
+            if verdict == "partly":
+                # Folding it would lose what it adds; it stays with its story.
+                told_at = (beat_id, existing_id)
+                beat_id = existing_id = None
         elif verdict == "same":
             if new_value != existing_value:
                 # A paraphrase ('rejected' / 'derided by critics'), not a
@@ -831,7 +844,7 @@ def _decide_claims(
                 updated=verdict == "updated",
             )
             applied = existing_id if outcome == "contested" else fresh_id(beat_id)
-        if verdict == "new":
+        if verdict in ("new", "partly"):
             recorded = new_judgments = ()
         outcomes.append(
             ClaimOutcome(
@@ -847,6 +860,7 @@ def _decide_claims(
                 covered_by=covered_by,
                 judgments=recorded if outcome != "new" else (),
                 new_judgments=new_judgments,
+                told_at=told_at,
             )
         )
     return outcomes
@@ -912,6 +926,9 @@ def merge(
             reason=reason,
             judged=list(claims),
             answered=_answered(answer, existing),
+            matched_by_words={
+                cid: ref for cid, ref in hint.matches.items() if ref is not None
+            },
         )
 
     # Where the story LIVES is ours, not the judge's (owner ruling

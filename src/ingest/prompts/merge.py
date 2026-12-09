@@ -23,7 +23,7 @@ from collections.abc import Mapping, Sequence
 #: The three story-level answers and the three claim-level answers the
 #: judge may give (Docs/ingestion/rebuild-spec.md §3, P6 row).
 STORY_VERDICTS: tuple[str, str, str] = ("same", "new", "supersedes")
-CLAIM_VERDICTS: tuple[str, ...] = ("new", "same", "conflict", "updated", "covered")
+CLAIM_VERDICTS: tuple[str, ...] = ("new", "same", "conflict", "updated", "covered", "partly")
 
 _MERGE_RULES = (
     "Decide:\n"
@@ -37,7 +37,10 @@ _MERGE_RULES = (
     "aside - even when the story "
     "is new, because two books cut the same facts into different stories. A new claim "
     'that says more than the existing claim, or something else, is not "same": sharing '
-    "a date, a name, a place or a word is not sharing a fact. \"conflict\" when the two "
+    "a date, a name, a place or a word is not sharing a fact. \"partly\" when an existing "
+    "claim states part of what the new claim states, with the same values, and the new "
+    "claim adds more: name that claim; the new claim keeps its own story, which is told "
+    "without the part already told. \"conflict\" when the two "
     "state the same fact with a different name, date, number, place or cause - two "
     "values for the same thing about the same subject. \"updated\" instead of \"conflict\" "
     "when that thing changes over time - a count, a price, opening hours or days, who runs "
@@ -70,7 +73,8 @@ _MERGE_RULES = (
     "\"same\"; \"The Eiffel Tower was finished in 1887.\" is \"conflict\" (1887 vs "
     "1889); \"The Eiffel Tower was built for the 1889 World's Fair.\" is \"new\" (it "
     "shares the year, not the fact); \"Gustave Eiffel's company built the tower, "
-    "completing it in 1889.\" is \"new\" (it says more than the existing claim); "
+    "completing it in 1889.\" is \"partly\" (it says more than the existing claim, which "
+    "states part of it); "
     "\"The celebrated Eiffel Tower was completed in 1889.\" is \"same\" with "
     "judgments [\"celebrated\"] (the same fact, plus a judgment). If a "
     "second existing claim says \"The Eiffel Tower is made of wrought iron.\", then \"The "
