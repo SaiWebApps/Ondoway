@@ -31,13 +31,12 @@ from __future__ import annotations
 import hashlib
 import json
 import threading
-from datetime import UTC, datetime
 from typing import Any, Literal
 from uuid import uuid4
 
 from pydantic import BaseModel, ConfigDict, model_validator
 
-from src.onboard.jobs import JobStore
+from src.onboard.jobs import JobStore, _now_iso
 from src.onboard.models import OnboardEvent
 
 #: The phases in run order; `IngestJob.phases` holds a key per completed one.
@@ -49,15 +48,15 @@ IngestStatus = Literal["created", "running", "committed", "stopped", "error"]
 
 #: What the queue holds (D13): a merge the judge and the signature hint
 #: disagreed on, a narration still refused after its one revise (or one
-#: that failed the code gate twice), or a story at a place the city's
-#: POI file does not name.
-ReviewKind = Literal["merge_held", "narration_held", "new_place", "commit_held"]
+#: that failed the code gate twice), a story at a place the city's POI file
+#: does not name, a story the commit check held, or a fact two sources state
+#: differently that no rule settles (`facts_disagree`: it plays nowhere until
+#: a person decides).
+ReviewKind = Literal[
+    "merge_held", "narration_held", "new_place", "commit_held", "facts_disagree"
+]
 
 Decision = Literal["accept", "reject"]
-
-
-def _now_iso() -> str:
-    return datetime.now(UTC).isoformat()
 
 
 def shown_hash(shown: dict[str, Any]) -> str:
@@ -127,6 +126,25 @@ class ReviewItem(BaseModel):
     #: or None for an item raised before defaults existed. Not part of what
     #: the reviewer is shown, so not part of the item's hash.
     default: dict[str, Any] | None = None
+    #: The job phase that queued it, so a resume that runs that phase again can
+    #: withdraw it; None for an item queued before phases were recorded.
+    phase: str | None = None
+
+
+def needs_person(item: ReviewItem) -> bool:
+    """An item a person still has to decide: no decision yet and no safe default
+    applied. A settled item stays in the queue as the record of what was done."""
+    return item.decision is None and item.default is None
+
+
+def withdrawn_by(item_job_id: str, item_phase: str | None, job_id: str, from_phase: str) -> bool:
+    """Whether a resume of `job_id` that runs `from_phase` again withdraws an item
+    of `item_job_id` queued by `item_phase`: that phase and every later one."""
+    return (
+        item_job_id == job_id
+        and item_phase in PHASES
+        and PHASES.index(item_phase) >= PHASES.index(from_phase)
+    )
 
 
 def held_back_rank(item: ReviewItem) -> tuple[int, int]:
@@ -210,6 +228,7 @@ class IngestJobStore(JobStore):
         shown: dict[str, Any],
         held_back: dict[str, int],
         default: dict[str, Any] | None = None,
+        phase: str | None = None,
     ) -> ReviewItem:
         """Add an item keyed by the hash of `shown`; re-queueing identical
         content returns the item already held."""
@@ -230,6 +249,7 @@ class IngestJobStore(JobStore):
                 held_back=held_back,
                 queued_at=_now_iso(),
                 default=default,
+                phase=phase,
             )
             self._items[item_id] = item
             return item
@@ -246,6 +266,22 @@ class IngestJobStore(JobStore):
 
     def undecided(self, city: str | None = None) -> list[ReviewItem]:
         return [i for i in self.items(city) if i.decision is None]
+
+    def for_review(self, city: str | None = None) -> list[ReviewItem]:
+        """The items a person still has to decide (`needs_person`)."""
+        return [i for i in self.items(city) if needs_person(i)]
+
+    def withdraw(self, job_id: str, from_phase: str) -> list[ReviewItem]:
+        """Remove and return the items `job_id` queued in `from_phase` or later:
+        a resume runs those phases again, and they queue what still needs a person."""
+        with self._lock:
+            gone = [
+                i for i in self._items.values()
+                if withdrawn_by(i.job_id, i.phase, job_id, from_phase)
+            ]
+            for item in gone:
+                del self._items[item.item_id]
+        return gone
 
     def decide(
         self,

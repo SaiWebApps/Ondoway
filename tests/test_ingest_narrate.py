@@ -706,9 +706,9 @@ def test_p4_and_p5_plans_price_the_real_prompts():
     assert [r.model_id for r in estimate.rows] == [
         "claude-opus-5",
         "claude-opus-5",
-        "claude-haiku-4-5",
+        "claude-sonnet-5",
         "claude-opus-5",
-        "claude-haiku-4-5",
+        "claude-sonnet-5",
     ]
     assert [r.batch for r in estimate.rows] == [False, False, True, False, True]
 
@@ -1000,10 +1000,11 @@ def test_the_narrator_and_its_judge_are_told_what_an_also_called_word_is():
         'A claim may end with "(Also called: ...)": those are judgments its sources make '
         "about it. Use each as the source's own word, in the sentence that tells that claim "
         '("a seminal work", never a paraphrase that says more), never saying who made them; '
-        "when they disagree, say opinion is divided and never pick one."
+        "when they truly oppose each other (praised against derided), say opinion is divided "
+        "and never pick one; different words of praise are no disagreement: use one of them."
         ' Never write the words "also called": a judgment is not a name.\n'
-        '- When a claim\'s own wording and its "(Also called: ...)" words judge it '
-        "differently, that is a disagreement too."
+        '- When a claim\'s own wording and its "(Also called: ...)" words truly oppose each '
+        "other, that is a disagreement too."
     )
     for rendered in (
         prompts.NARRATE_PROMPT, prompts.NARRATE_REDO_PROMPT, prompts.NARRATE_REVISE_PROMPT
@@ -1019,7 +1020,8 @@ def test_the_narrator_and_its_judge_are_told_what_an_also_called_word_is():
     assert (
         'A claim\'s "(Also called: ...)" words are judgments its sources make about it: a '
         "sentence that uses one of them about that claim is entailed on that point, and so is "
-        "a sentence saying opinion on it is divided when its judgments disagree."
+        "a sentence saying opinion on it is divided when its judgments truly oppose each other "
+        "(praised against derided)."
         in prompts.JUDGE_SENTENCE_PROMPT
     )
     assert (
@@ -1118,6 +1120,95 @@ def test_narrate_gates_against_the_passages_it_is_given():
     assert draft.text == clean
     refused = [p for k, p in events if k == "narration_refused"]
     assert len(refused) == 1 and refused[0]["reasons"][0].startswith("lift:")
+
+
+#: Two seven-word runs of the Lonely Planet chapter, in different sentences.
+SPACESHIP = "to see a giant concrete spaceship land"
+ICON = "welcomed it as a beloved architectural icon"
+DERIDED: dict = {
+    "text": "Some critics derided the Guggenheim, while others welcomed it as a beloved "
+    "architectural icon.",
+    "kind": "event",
+    "span": "derided by some critics but hailed by others, who welcomed it as a beloved "
+    "architectural icon",
+}
+NEIGHBORS: dict = {
+    "text": "Outraged neighbors were not excited to see a giant concrete spaceship land in "
+    "their midst.",
+    "kind": "event",
+    "span": "outraged neighbors who weren\u2019t all that excited to see a giant concrete "
+    "spaceship land in their midst",
+}
+COPIES_BOTH = (
+    f"Some critics {ICON}. Neighbors were not happy {SPACESHIP} on their street. "
+    "It opened in 1959."
+)
+
+
+def test_every_copied_phrase_is_found_and_reported_at_once():
+    """The copy check names every copied phrase, not only the first, so one rewrite
+    can fix them all. Mutant: stop at the first run."""
+    chapter = _real_unit().text
+
+    runs = model.lift_runs(COPIES_BOTH, chapter, narrate.NARRATION_LIFT_GATE_RUN)
+    reasons = narrate.narration_gates(COPIES_BOTH, [chapter])
+
+    assert len(runs) == 2
+    lifts = [r for r in reasons if r.startswith("lift:")]
+    assert len(lifts) == 2
+    assert any("spaceship" in r for r in lifts) and any("icon" in r for r in lifts)
+
+
+def test_the_writer_is_shown_the_books_own_phrases_before_it_writes():
+    """A fact written in the book's words leads the writer to copy them. Before it
+    writes, the writer is told which seven-word phrases of its facts are the book's."""
+    unit = _real_unit()
+    claims = [_judged(unit, "c01", NEIGHBORS)]
+    recorder = _RecordingClient(_armed_author([_authored("It opened in 1959.")], claims))
+
+    narrate.narrate(_story(["c01"]), claims, recorder, passages=[unit.text])
+
+    prompt = recorder.sync_calls[0]["prompt"]
+    assert "are the book's own words" in prompt
+    assert SPACESHIP in prompt.lower()
+
+
+def test_a_sentence_still_copying_after_the_rewrite_is_dropped_not_the_story():
+    """After its one rewrite, a narration that still copies loses only the sentences
+    that copy, when at least half of it is left; the story is kept. Mutant: the hold."""
+    unit = _real_unit()
+    claims = [_judged(unit, "c01", DERIDED), _judged(unit, "c02", NEIGHBORS)]
+    second = (
+        "Critics were split on the building. "
+        f"Neighbors were not happy {SPACESHIP} nearby. "
+        "It opened in 1959, after both men had died."
+    )
+    mock = _armed_author([_authored(COPIES_BOTH), _authored(second)], claims)
+    events, sink = _sink_and_events()
+
+    draft = narrate.narrate(
+        _story(["c01", "c02"]), claims, mock, events=sink, passages=[unit.text]
+    )
+
+    assert draft.text == (
+        "Critics were split on the building. It opened in 1959, after both men had died."
+    )
+    dropped = [p for k, p in events if k == "lift_sentences_dropped"]
+    assert dropped == [{"story_slug": "how-the-museum-came-to-be", "sentences": [
+        f"Neighbors were not happy {SPACESHIP} nearby."
+    ]}]
+    assert not [k for k, _ in events if k == "beat_held"]
+
+
+def test_a_rewrite_that_is_mostly_copied_still_holds_the_story():
+    """Dropping more than half of a narration would leave too little to tell: it is
+    held as before."""
+    unit = _real_unit()
+    claims = [_judged(unit, "c01", DERIDED), _judged(unit, "c02", NEIGHBORS)]
+    mock = _armed_author([_authored(COPIES_BOTH), _authored(COPIES_BOTH)], claims)
+
+    with pytest.raises(narrate.BeatHeld):
+        narrate.narrate(_story(["c01", "c02"]), claims, mock, passages=[unit.text])
 
 
 #: CLEAN_NARRATION without its bare location line (OWNER RULING 2026-09-30).

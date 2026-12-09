@@ -31,9 +31,11 @@ hint is a one-way tripwire (D7 as amended in slice 10):
   applies. A lexical signature is blind to paraphrase (it matched one claim
   across job 2's 12 judged stories).
 
-Whether a matched pair is `same` or `conflict` is the judge's call (the hint
-cannot read values). What a conflict BECOMES is the code's, by claim kind
-(D9), never the judge's:
+Whether a matched pair is `same`, `conflict` or `updated` is the judge's call
+(the hint cannot read values): `updated` is a difference in something that
+changes over time (a count, hours, who runs a place), `conflict` any other
+difference. What either BECOMES is the code's, by claim kind (D9), never the
+judge's:
 
 - event vs event → both sides `contested`: one claim, the second source
   appended, every source carrying the value it states. A newer source is
@@ -41,9 +43,10 @@ cannot read values). What a conflict BECOMES is the code's, by claim kind
 - event or state (new) vs belief (old) → the new claim supersedes: the old
   claim is re-kinded `belief`, status `superseded`, dated by its source's
   as_of; the new claim is appended, resolved.
-- state vs state, or belief vs belief → the newer as_of supersedes the older
-  (the older is re-kinded `belief` and `superseded`); the same year → contested,
-  there is no newer.
+- state vs state, or belief vs belief, judged `updated` → the newer as_of
+  supersedes the older (the older is re-kinded `belief` and `superseded`); the
+  same year → contested, there is no newer. Judged `conflict` → contested: two
+  books that disagree about a fixed fact never let the newer one win.
 - anything else (event vs state, belief against a fact) → contested.
 
 A matched claim FOLDS into the claim that holds it, in whichever beat that
@@ -95,14 +98,14 @@ error and propagates as itself.
 
 from __future__ import annotations
 
-import json
 import re
 from collections.abc import Iterator, Sequence
-from typing import Any, Literal
+from typing import Literal
 
 from pydantic import BaseModel, ConfigDict
 
 from src.ingest import llm, model, prompts
+from src.ingest.decompose import extract_json_object
 from src.ingest.group import Story
 from src.ingest.judge_claims import JudgedClaim
 from src.ingest.narrate import Emit, emitter, hold
@@ -128,10 +131,9 @@ SIGNATURE_MATCH_MIN: float = CLAIM_DEDUP_THRESHOLD
 SIGNATURE_MIN_SHARED: int = MIN_SHARED_TOKENS
 
 StoryOutcome = Literal["same", "new", "supersedes"]
-ClaimVerdict = Literal["new", "same", "conflict", "covered"]
+ClaimVerdict = Literal["new", "same", "conflict", "updated", "covered"]
 ClaimOutcomeKind = Literal["new", "same", "contested", "supersedes", "superseded", "covered"]
 
-_JSON_OBJECT_RE = re.compile(r"\{.*\}", re.S)
 _CLAIM_ID_RE = re.compile(r"^c(\d+)$")
 
 
@@ -221,20 +223,6 @@ P6_PLAN: tuple[llm.PhaseCall, ...] = (
 # ── Parsing ─────────────────────────────────────────────────────────────────
 
 
-def _extract_json_object(text: str) -> Any | None:
-    try:
-        return json.loads(text)
-    except (json.JSONDecodeError, ValueError):
-        pass
-    match = _JSON_OBJECT_RE.search(text)
-    if match is None:
-        return None
-    try:
-        return json.loads(match.group(0))
-    except (json.JSONDecodeError, ValueError):
-        return None
-
-
 _CLAIM_KEYS = frozenset(
     {"claim_id", "verdict", "existing_claim_id", "new_value", "existing_value", "judgments",
      "reason"}
@@ -244,7 +232,7 @@ _STRING_KEYS = _CLAIM_KEYS - {"verdict", "judgments"}
 
 def parse_merge(text: str) -> dict | None:
     """Turn one raw P6 answer into `{story, beat_id, claims: [...]}`, or None."""
-    parsed = _extract_json_object(text)
+    parsed = extract_json_object(text)
     if not isinstance(parsed, dict) or set(parsed.keys()) != {"story", "beat_id", "claims"}:
         return None
     if parsed["story"] not in prompts.STORY_VERDICTS or not isinstance(parsed["beat_id"], str):
@@ -468,12 +456,13 @@ def answer_problems(
                 f"claim {cid}: existing_claim_id {item['existing_claim_id']!r} is not a "
                 "claim at this place"
             )
-        if item["verdict"] == "conflict":
+        if item["verdict"] in ("conflict", "updated"):
+            difference = "an update" if item["verdict"] == "updated" else "a conflict"
             if not item["new_value"] or not item["existing_value"]:
-                problems.append(f"claim {cid}: a conflict must quote both values")
+                problems.append(f"claim {cid}: {difference} must quote both values")
             elif item["new_value"] == item["existing_value"]:
                 problems.append(
-                    f"claim {cid}: a conflict must quote two DIFFERENT values, "
+                    f"claim {cid}: {difference} must quote two DIFFERENT values, "
                     f"got {item['new_value']!r} twice"
                 )
     return problems
@@ -655,14 +644,15 @@ def claim_year(claim: model.Claim) -> int:
 
 
 def conflict_outcome(
-    new_kind: str, new_year: int, old_kind: str, old_year: int
+    new_kind: str, new_year: int, old_kind: str, old_year: int, *, updated: bool
 ) -> Literal["contested", "supersedes", "superseded"]:
-    """What a judged conflict becomes, by kind and date alone (see the
-    module docstring). `supersedes`: the new claim supersedes the old;
-    `superseded`: the old, newer claim supersedes the new one."""
+    """What a judged difference becomes, by kind, date and whether the judge
+    called it an update over time (see the module docstring). `supersedes`: the
+    new claim supersedes the old; `superseded`: the old, newer claim supersedes
+    the new one. Only an update lets the newer of two states or beliefs win."""
     if old_kind == "belief" and new_kind in ("event", "state"):
         return "supersedes"
-    if new_kind == old_kind and new_kind in ("state", "belief"):
+    if updated and new_kind == old_kind and new_kind in ("state", "belief"):
         if new_year > old_year:
             return "supersedes"
         if old_year > new_year:
@@ -838,6 +828,7 @@ def _decide_claims(
                 as_of_year(judged.draft.source.as_of),
                 old.kind,
                 claim_year(old),
+                updated=verdict == "updated",
             )
             applied = existing_id if outcome == "contested" else fresh_id(beat_id)
         if verdict == "new":

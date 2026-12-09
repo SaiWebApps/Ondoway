@@ -84,13 +84,17 @@ def _city_sha256(city_dir: Path) -> str:
     return _sha256(b"\0".join(parts))
 
 
-def _write_json_atomic(path: Path, payload: object) -> None:
+def _write_text_atomic(path: Path, text: str) -> None:
     """Write to a temporary name and rename, so a crash never leaves a
-    half-written phase file that a resume would trust."""
+    half-written file that a resume would trust."""
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(path.name + ".tmp")
-    tmp.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+    tmp.write_text(text, encoding="utf-8")
     tmp.replace(path)
+
+
+def _write_json_atomic(path: Path, payload: object) -> None:
+    _write_text_atomic(path, json.dumps(payload, ensure_ascii=False))
 
 
 def _print_event(kind: str, payload: dict) -> None:
@@ -379,6 +383,22 @@ class _PrintingStore(jobs.IngestJobStore):
                 fh.write(json.dumps(item.model_dump(mode="json"), ensure_ascii=False) + "\n")
             print(f"queued {item.kind} {item.story_slug} -> {path}")
         return item
+
+    def withdraw(self, job_id: str, from_phase: str):
+        """Withdraw in memory and in the held file: a resumed process holds none of
+        the earlier process's items in memory, only the file."""
+        gone = super().withdraw(job_id, from_phase)
+        path = self.held_path(job_id)
+        if path.is_file():
+            kept = [
+                line for line in path.read_text(encoding="utf-8").splitlines()
+                if line.strip()
+                and not jobs.withdrawn_by(
+                    (item := json.loads(line))["job_id"], item.get("phase"), job_id, from_phase
+                )
+            ]
+            _write_text_atomic(path, "".join(f"{line}\n" for line in kept))
+        return gone
 
 
 #: The rule a left-out story's last hold names, from its reason's first word.

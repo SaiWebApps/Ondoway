@@ -310,9 +310,11 @@ def _second_source(record: DefectRecord, unit: Unit) -> tuple[Story, judge_claim
 
 def scripted_merge_answer(record: DefectRecord, unit: Unit) -> llm.MockAnswer:
     """What a CORRECT merge judge would answer for a merge record: the same
-    story as the record's beat, its one claim in conflict with the planted
-    claim, both stated values quoted. What the conflict BECOMES (contested
-    or supersedes) is the code's, by kind and date — never the judge's."""
+    story as the record's beat, its one claim differing from the planted
+    claim, both stated values quoted — `updated` where the record expects the
+    newer source to win (a change over time), else `conflict`. What the
+    difference BECOMES (contested or supersedes) is the code's, by kind, date
+    and that verdict — never the judge's."""
     planted = record.planted
     if "judgment" in planted:
         # adds_a_judgment / covered_adds_a_judgment: the fact is the record's,
@@ -378,7 +380,7 @@ def scripted_merge_answer(record: DefectRecord, unit: Unit) -> llm.MockAnswer:
         "claims": [
             {
                 "claim_id": "n01",
-                "verdict": "conflict",
+                "verdict": "updated" if planted["expected"] == "supersedes" else "conflict",
                 "existing_claim_id": f"b1.{planted['claim_id']}",
                 "new_value": str(values[planted["second_source"]["source_id"]]),
                 "existing_value": str(values[unit.source_id]),

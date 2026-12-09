@@ -108,6 +108,37 @@ class Sandbox:
     held: list[dict]
 
 
+def final_attempt_events(events: Sequence[Any]) -> list[tuple[str, dict]]:
+    """A job's info events as `(message, data)`, each phase's from the last attempt that ran it.
+
+    A resumed job logs every attempt, and an attempt starts with a cost estimate and runs from
+    the first phase with no saved output; its first phase marker names that phase. An event
+    belongs to the phase whose marker follows it. A phase run again by a later attempt keeps
+    only that attempt's events, so a fact matched once is never counted twice."""
+    attempts: list[list[Any]] = []
+    for event in events:
+        if not attempts or (event.kind == "info" and event.message == "cost_estimate"):
+            attempts.append([])
+        attempts[-1].append(event)
+    order = {phase: i for i, phase in enumerate(jobs.PHASES)}
+    starts, done = [], -1
+    for attempt in attempts:
+        marks = [order[e.message] for e in attempt if e.kind == "phase" and e.message in order]
+        starts.append(marks[0] if marks else done + 1)
+        done = max([done, *marks])
+    kept: list[tuple[str, dict]] = []
+    for i, attempt in enumerate(attempts):
+        # The last attempt keeps everything, even events logged after its last marker.
+        rerun_from = min(starts[i + 1:], default=len(jobs.PHASES) + 1)
+        phase = starts[i]
+        for event in attempt:
+            if event.kind == "phase" and event.message in order:
+                phase = order[event.message] + 1
+            elif event.kind == "info" and phase < rerun_from:
+                kept.append((event.message, event.data))
+    return kept
+
+
 def load_sandbox(data_root: Path, city: str, books_root: Path | None = None) -> Sandbox:
     """Everything the engine left in `{data_root}/{city}/`, jobs in the order they ran."""
     city_dir = Path(data_root) / city
@@ -122,7 +153,7 @@ def load_sandbox(data_root: Path, city: str, books_root: Path | None = None) -> 
         chunk_dir = Path(source.get("chunk_dir") or "")
         views.append(JobView(
             id=job_id, book=chunk_dir.name, chunk_dir=chunk_dir, chunks=source.get("chunks"),
-            snap=snap, events=[(e.message, e.data) for e in snap.events if e.kind == "info"],
+            snap=snap, events=final_attempt_events(snap.events),
         ))
     views.sort(key=lambda v: (v.snap.created_at or "", v.id))
     held = [
@@ -344,7 +375,8 @@ def word_repeats(packets: Sequence[Mapping[str, Any]]) -> dict[str, list[dict]]:
 
 
 def review_items(box: Sandbox) -> list[dict]:
-    """Every story the engine queued for a person, with what it showed them."""
+    """Every item the engine queued that still needs a person (`jobs.needs_person`),
+    with what it showed them; a settled one is a lost story, not review work."""
     return [
         {
             "id": item["item_id"], "kind": item.get("kind"), "place": item.get("place"),
@@ -353,6 +385,7 @@ def review_items(box: Sandbox) -> list[dict]:
             "narration": (item.get("shown") or {}).get("narration", ""),
         }
         for item in box.held
+        if jobs.needs_person(jobs.ReviewItem.model_validate(item))
     ]
 
 

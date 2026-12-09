@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -201,6 +202,33 @@ def test_every_fold_and_every_covered_claim_is_a_merge_item_with_both_books_pass
     assert len({i["id"] for i in check.merge_items(_load(sandbox))}) == 2
 
 
+def _event(kind: str, message: str, **data):
+    return SimpleNamespace(kind=kind, message=message, data=data)
+
+
+def test_a_phase_run_again_on_resume_counts_only_its_last_run():
+    """The first attempt's merge ran and its save was refused; the resume ran the merge
+    again. Only the second run's fold counts; the first attempt's earlier phases stay."""
+    events = [
+        _event("info", "cost_estimate"),
+        *(_event("phase", p) for p in ("P0", "P1", "P2", "P3")),
+        _event("info", "beat_held", phase="P4"),
+        _event("phase", "P4"), _event("phase", "P5"),
+        _event("info", "merge_folded", claim_id="first-try"),
+        _event("phase", "P6"),
+        _event("error", "the validator refused the file"),
+        _event("info", "cost_estimate"),
+        _event("info", "merge_folded", claim_id="second-try"),
+        _event("phase", "P6"), _event("phase", "P7"),
+    ]
+
+    kept = check.final_attempt_events(events)
+
+    folds = [data["claim_id"] for message, data in kept if message == "merge_folded"]
+    assert folds == ["second-try"]
+    assert ("beat_held", {"phase": "P4"}) in kept
+
+
 def test_every_story_that_is_not_playing_is_a_lost_item_and_written_ones_are_not(sandbox):
     items = {i["story_slug"]: i for i in check.lost_items(_load(sandbox))}
 
@@ -240,6 +268,21 @@ def test_every_queued_item_is_a_review_item(sandbox):
 
     assert [(i["kind"], i["place"], i["facts"]) for i in items] == [
         ("new_place", FRICK, ["A ticket cost fifty cents."])]
+
+
+def test_a_settled_item_is_not_in_the_review_pile(sandbox):
+    """A story the job already settled (here left out) is counted as a lost story,
+    not as review work."""
+    held = sandbox["root"] / CITY / "held" / f"{sandbox['job']}.jsonl"
+    with held.open("a", encoding="utf-8") as fh:
+        fh.write(json.dumps({
+            "item_id": "item-2", "job_id": sandbox["job"], "city": CITY,
+            "kind": "narration_held", "story_slug": "fr-ticket", "place": GUGG,
+            "reason": "lift: copied", "shown": {"claims": ["A ticket cost fifty cents."]},
+            "held_back": {"claims": 1}, "default": {"applied": "left_out"},
+        }) + "\n")
+
+    assert [i["id"] for i in check.review_items(_load(sandbox))] == ["item-1"]
 
 
 def test_build_refuses_to_write_book_text_inside_the_repository_outside_data_ingest(sandbox):

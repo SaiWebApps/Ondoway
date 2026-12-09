@@ -25,14 +25,16 @@ from collections.abc import Sequence
 from pydantic import BaseModel, ConfigDict
 
 from src.ingest import gates, llm, model, prompts
+from src.ingest.decompose import extract_json_object
 from src.ingest.group import Story
-from src.ingest.judge_claims import JudgedClaim, _extract_json_object
+from src.ingest.judge_claims import JudgedClaim
 from src.ingest.narrate import (
     P4_EXPECTED_OUTPUT_TOKENS,
     BeatHeld,
     Emit,
     NarrationDraft,
     ask_author,
+    book_phrases,
     claim_spans,
     draft_from,
     emitter,
@@ -108,7 +110,7 @@ def parse_sentence_verdict(text: str) -> dict | None:
     None. Two keys only: P5_VERDICT_SCHEMA carries no kind — a sentence has
     no temporal kind of its own; the P3 verdict (judge_claims.parse_verdict)
     does, since slice 9's KIND question."""
-    parsed = _extract_json_object(text)
+    parsed = extract_json_object(text)
     if not isinstance(parsed, dict) or set(parsed.keys()) != {"entailed", "reason"}:
         return None
     if not isinstance(parsed["entailed"], bool) or not isinstance(parsed["reason"], str):
@@ -170,7 +172,9 @@ def _judge_round(
         completions = client.complete_batch(
             role="narration_judge",
             prompts=[
-                (custom_id, prompts.render_judge_sentence(sentence, texts, story.place))
+                (custom_id, prompts.render_judge_sentence(
+                    sentence, texts, story.place, narration=draft.text
+                ))
                 for custom_id, sentence in zip(ids, split, strict=True)
             ],
             schema=prompts.P5_VERDICT_SCHEMA,
@@ -290,7 +294,9 @@ def _round_many(
             prompts_.append(
                 (
                     sentence_custom_id(draft, index, attempt),
-                    prompts.render_judge_sentence(sentence, texts, story.place),
+                    prompts.render_judge_sentence(
+                        sentence, texts, story.place, narration=draft.text
+                    ),
                 )
             )
     if not prompts_:
@@ -403,7 +409,8 @@ def judge_narration_unit(
             story,
             client,
             prompts.render_narrate_revise(
-                story.place, story.title, texts[key], draft.text, refusals
+                story.place, story.title, texts[key], draft.text, refusals,
+                book_phrases(claims, list(passages) if passages else claim_spans(claims)),
             ),
             phase="P5",
         )
@@ -529,7 +536,10 @@ def judge_narration(
         emit,
         story,
         client,
-        prompts.render_narrate_revise(story.place, story.title, texts, draft.text, refusals),
+        prompts.render_narrate_revise(
+            story.place, story.title, texts, draft.text, refusals,
+            book_phrases(claims, list(passages) if passages else claim_spans(claims)),
+        ),
         phase="P5",
     )
     rewrite = draft_from(text, claims, author_model)

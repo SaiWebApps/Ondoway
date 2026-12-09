@@ -682,17 +682,26 @@ def test_conflict_between_event_claims_is_contested_never_superseded(tmp_path):
         for err in model.validate(records, chunks_root=root)
     )
 
-    # The D9 table the code applies to a judged conflict, by kind and year.
-    assert merge.conflict_outcome("event", 2024, "event", 2023) == "contested"
-    assert merge.conflict_outcome("event", 2024, "belief", 2023) == "supersedes"
-    assert merge.conflict_outcome("state", 2024, "belief", 2023) == "supersedes"
-    assert merge.conflict_outcome("state", 2024, "state", 2023) == "supersedes"
-    assert merge.conflict_outcome("state", 2023, "state", 2024) == "superseded"
-    assert merge.conflict_outcome("state", 2024, "state", 2024) == "contested"
-    assert merge.conflict_outcome("belief", 2024, "belief", 2023) == "supersedes"
-    assert merge.conflict_outcome("belief", 2024, "event", 2023) == "contested"
-    assert merge.conflict_outcome("state", 2024, "event", 2023) == "contested"
-    assert merge.conflict_outcome("event", 2024, "state", 2023) == "contested"
+    # The D9 table the code applies to a judged difference, by kind, year and
+    # whether the judge called it an update over time.
+    def outcome(new_kind, new_year, old_kind, old_year, *, updated=True):
+        return merge.conflict_outcome(new_kind, new_year, old_kind, old_year, updated=updated)
+
+    assert outcome("event", 2024, "event", 2023) == "contested"
+    assert outcome("event", 2024, "belief", 2023) == "supersedes"
+    assert outcome("state", 2024, "belief", 2023) == "supersedes"
+    assert outcome("state", 2024, "state", 2023) == "supersedes"
+    assert outcome("state", 2023, "state", 2024) == "superseded"
+    assert outcome("state", 2024, "state", 2024) == "contested"
+    assert outcome("belief", 2024, "belief", 2023) == "supersedes"
+    assert outcome("belief", 2024, "event", 2023) == "contested"
+    assert outcome("state", 2024, "event", 2023) == "contested"
+    assert outcome("event", 2024, "state", 2023) == "contested"
+    # A disagreement that is not an update never lets the newer book win.
+    assert outcome("state", 2024, "state", 2023, updated=False) == "contested"
+    assert outcome("state", 2023, "state", 2024, updated=False) == "contested"
+    assert outcome("belief", 2024, "belief", 2023, updated=False) == "contested"
+    assert outcome("event", 2024, "belief", 2023, updated=False) == "supersedes"
 
 
 def test_supersedes_rekinds_old_claim_as_dated_belief(tmp_path):
@@ -712,7 +721,7 @@ def test_supersedes_rekinds_old_claim_as_dated_belief(tmp_path):
     answer = _answer(
         "supersedes",
         "b2",
-        [_claim_verdict("c01", "conflict", "b2.c02", "6pm to 8pm", "5pm to 8pm")],
+        [_claim_verdict("c01", "updated", "b2.c02", "6pm to 8pm", "5pm to 8pm")],
     )
 
     outcome = merge.merge(story, claims, existing, _armed_judge([answer], claims))
@@ -749,6 +758,42 @@ def test_supersedes_rekinds_old_claim_as_dated_belief(tmp_path):
     assert model.validate(_records(merged), chunks_root=_chunks_root(tmp_path)) == [
         f"NARRATION_HASH_STALE {VISITING_ID}: narration.claims_hash does not match "
         "a fresh recomputation over this beat's claims"
+    ]
+
+
+def test_a_newer_book_that_disagrees_without_an_update_never_replaces_the_older_fact():
+    """A newer book wins only when the judge calls the difference an update over
+    time (`updated`): hours, a count, who runs a place. Two books that simply
+    disagree (`conflict`) leave the older fact standing, contested with both
+    values, never silenced in favour of the newer one. The same two hour claims
+    as the update test above, answered `conflict`."""
+    unit = _fr_unit()
+    claims = [_judged(unit, "c01", HOURS_2024)]
+    story = _story("Saturday hours", ["c01"], beat_type="stop_orientation")
+    existing = _existing()
+    answer = _answer(
+        "same", "b2",
+        [_claim_verdict("c01", "conflict", "b2.c02", "6pm to 8pm", "5pm to 8pm")],
+    )
+
+    outcome = merge.merge(story, claims, existing, _armed_judge([answer], claims))
+
+    assert _decided(outcome) == [("c01", "contested", "c02", "c02")]
+    merged = merge.apply(outcome, existing)
+    old = merged[1].claims[1]
+    assert old.kind == "state" and old.status == "contested"
+    assert [s.stated_value for s in old.sources] == ["5pm to 8pm", "6pm to 8pm"]
+
+
+def test_an_update_without_both_values_is_reasked_like_a_conflict():
+    """`updated` names the older claim and quotes both values, as a conflict does."""
+    claims = [_judged(_fr_unit(), "c01", HOURS_2024)]
+    handled = merge.handles(_existing())
+    answer = {"story": "same", "beat_id": "b2", "claims": [
+        _claim_verdict("c01", "updated", "b2.c02", "6pm to 8pm", "")]}
+
+    assert merge.answer_problems(answer, claims, handled) == [
+        "claim c01: an update must quote both values"
     ]
 
 
@@ -1114,7 +1159,7 @@ def test_an_older_source_arriving_second_is_appended_as_a_superseded_belief(tmp_
     claims = [_judged(_lp_unit(), "c01", HOURS_2023)]
     story = _story("Saturday hours", ["c01"], beat_type="stop_orientation")
     answer = _answer(
-        "same", "b1", [_claim_verdict("c01", "conflict", "b1.c01", "5pm to 8pm", "6pm to 8pm")]
+        "same", "b1", [_claim_verdict("c01", "updated", "b1.c01", "5pm to 8pm", "6pm to 8pm")]
     )
 
     outcome = merge.merge(story, claims, existing, _armed_judge([answer], claims))

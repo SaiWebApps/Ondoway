@@ -146,11 +146,11 @@
   },
   "_runs": {
     "mock": {
-      "recorded_at": "2026-09-13",
+      "recorded_at": "2026-12-08",
       "models": {
         "author": "claude-opus-5",
         "claim_judge": "claude-haiku-4-5",
-        "narration_judge": "claude-haiku-4-5",
+        "narration_judge": "claude-sonnet-5",
         "merge_judge": "claude-sonnet-5"
       },
       "fixture": "fixtures/ingestion/defects.json"

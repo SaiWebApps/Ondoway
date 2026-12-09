@@ -23,7 +23,7 @@ from collections.abc import Mapping, Sequence
 #: The three story-level answers and the three claim-level answers the
 #: judge may give (Docs/ingestion/rebuild-spec.md §3, P6 row).
 STORY_VERDICTS: tuple[str, str, str] = ("same", "new", "supersedes")
-CLAIM_VERDICTS: tuple[str, ...] = ("new", "same", "conflict", "covered")
+CLAIM_VERDICTS: tuple[str, ...] = ("new", "same", "conflict", "updated", "covered")
 
 _MERGE_RULES = (
     "Decide:\n"
@@ -39,7 +39,13 @@ _MERGE_RULES = (
     'that says more than the existing claim, or something else, is not "same": sharing '
     "a date, a name, a place or a word is not sharing a fact. \"conflict\" when the two "
     "state the same fact with a different name, date, number, place or cause - two "
-    "values for the same thing about the same subject. Statements about a different "
+    "values for the same thing about the same subject. \"updated\" instead of \"conflict\" "
+    "when that thing changes over time - a count, a price, opening hours or days, who runs "
+    "or owns the place, whether it is open, closed or moved - so a newer source may report "
+    "a new value; anything fixed once it happened (when something was built, founded or "
+    "opened, who designed it, what happened) is \"conflict\". Two names for one style or "
+    "look (\"beaux-arts\" and \"neoclassical\") are two descriptions, never \"updated\" or "
+    "\"conflict\": judge the rest of the claim. Statements about a different "
     "thing - another category, another place or another time, or a broader or narrower "
     'location - are no conflict: judge the new claim "new", or "same"/"covered" if '
     "existing claims state it. "
@@ -48,7 +54,8 @@ _MERGE_RULES = (
     "same values, its judgments set aside: name every one of them in "
     '"existing_claim_id", joined by "+" '
     '(b1.c02+b1.c05); sharing words across claims is not sharing a fact, and a claim '
-    'with a different value in any part is "conflict" with that claim, never "covered". '
+    'with a different value in any part is "conflict" or "updated" with that claim, never '
+    '"covered". '
     '"new" when no claim at this place states it, alone or together. "existing_claim_id" '
     "names the matched claim by its handle (b1.c02), never another claim of the new story "
     "(a new claim that repeats another new claim is judged on its own against the "
@@ -72,7 +79,7 @@ _MERGE_RULES = (
     "in Paris.\" and a new claim \"The Louvre is the most visited museum in Paris.\" "
     "rank two different things (another category): \"new\", never \"conflict\"; \"The "
     "Louvre holds 380,000 objects.\" against \"The Louvre holds 615,000 objects.\" gives "
-    "two values for the same thing: \"conflict\".\n"
+    "two values for a count, which changes over time: \"updated\".\n"
     "- Wording never matters; only the facts do. A judgment is not wording, and it is "
     "not a fact for the verdict either: decide every verdict on the facts alone, and "
     'list every judgment in "judgments" - the merge keeps it, whatever the verdict. A '
@@ -199,7 +206,7 @@ MERGE_REDO_PROMPT = (
     "Problems:\n{problems}\n\n"
     "Answer again from the start, fixing every problem: name only the beat and "
     "claim handles listed below, and give both values whenever you report a "
-    "conflict.\n\n"
+    "conflict or an update.\n\n"
     f"{_MERGE_RULES}\n\n"
     "Answer as JSON only, matching this shape exactly:\n"
     f"{_MERGE_SHAPE}\n\n"

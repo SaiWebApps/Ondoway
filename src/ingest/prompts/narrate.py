@@ -5,8 +5,9 @@ Docs/ingestion/rebuild-spec.md §3 (P4, P5) and CONTEXT.md ("Narration",
 "Provenance leak", "Lift") pin the shapes below. The author sees the
 story's resolved claim TEXTS only (each with any judgments its sources
 make, as "(Also called: ...)", ADR-0004) — never a span, never the unit — so a
-narration cannot copy a source it has not read; the narration judge sees
-one sentence and the claim texts, and only decides.
+narration cannot copy a source it has not read; the narration judge judges
+one sentence against the claim texts, reading the rest of the narration only
+for what its words refer to, and only decides.
 
 Slots are substituted with plain `str.replace`, never `str.format`, for
 the same reason prompts/decompose.py gives: each prompt embeds a literal
@@ -14,6 +15,8 @@ JSON example whose braces `.format` would misparse as fields.
 """
 
 from __future__ import annotations
+
+from collections.abc import Sequence
 
 _VOICE_RULES = (
     "Rules:\n"
@@ -36,14 +39,18 @@ _VOICE_RULES = (
     "- Your own wording throughout, except a judgment, which keeps its source's word; "
     "quote only words a named person said or wrote, and say who.\n"
     "- Keep each claim's time: what a claim says was so, say was so.\n"
+    "- A closure, a renovation, a temporary move or a temporary show is never told as "
+    "current: it may be over by the time the listener stands here. Tell it in the past "
+    "(\"the mansion closed for a long renovation\"), with its year when a claim gives one.\n"
     "- Plain spoken English, one story, no headings, no lists.\n"
     '- A claim may end with "(Also called: ...)": those are judgments its sources make '
     "about it. Use each as the source's own word, in the sentence that tells that claim "
     '("a seminal work", never a paraphrase that says more), never saying who made them; '
-    "when they disagree, say opinion is divided and never pick one."
+    "when they truly oppose each other (praised against derided), say opinion is divided "
+    "and never pick one; different words of praise are no disagreement: use one of them."
     ' Never write the words "also called": a judgment is not a name.\n'
-    "- When a claim's own wording and its \"(Also called: ...)\" words judge it "
-    "differently, that is a disagreement too.\n"
+    "- When a claim's own wording and its \"(Also called: ...)\" words truly oppose each "
+    "other, that is a disagreement too.\n"
     # Job-B replays r2-r3: "a seminal work" said four times in a row (2026-10-01).
     "- When several claims carry the same word, say it once over all of them "
     '("seminal works by Bellini, Holbein and Turner"), never claim by claim - whether the '
@@ -58,6 +65,7 @@ NARRATE_PROMPT = (
     f"{_VOICE_RULES}\n\n"
     "Answer as JSON only, matching this shape exactly:\n"
     f"{_NARRATION_SHAPE}\n\n"
+    "{book_phrases}"
     "Claims:\n{claims}"
 )
 
@@ -76,10 +84,27 @@ def _claim_lines(claim_texts: list[str]) -> str:
     return "\n".join(f"- {text}" for text in claim_texts) or "- (none)"
 
 
-def render_narrate(place: str, title: str, claim_texts: list[str]) -> str:
-    """Render NARRATE_PROMPT over the story's claim texts (str.replace)."""
+def _book_phrase_lines(book_phrases: Sequence[str]) -> str:
+    """The claims' phrases that are the book's own words, for the writer to avoid; ""
+    when there are none."""
+    if not book_phrases:
+        return ""
+    lines = "\n".join(f'- "{phrase}"' for phrase in book_phrases)
+    return (
+        "These phrases in the claims below are the book's own words. Never reuse one: say "
+        "that fact in other words, keeping every name and every judgment word as it is.\n"
+        f"{lines}\n\n"
+    )
+
+
+def render_narrate(
+    place: str, title: str, claim_texts: list[str], book_phrases: Sequence[str] = ()
+) -> str:
+    """Render NARRATE_PROMPT over the story's claim texts (str.replace), with the
+    claims' phrases that are the book's own words when there are any."""
     rendered = NARRATE_PROMPT.replace("{place}", place)
     rendered = rendered.replace("{title}", title)
+    rendered = rendered.replace("{book_phrases}", _book_phrase_lines(book_phrases))
     return rendered.replace("{claims}", _claim_lines(claim_texts))
 
 
@@ -95,12 +120,18 @@ NARRATE_REDO_PROMPT = (
     f"{_VOICE_RULES}\n\n"
     "Answer as JSON only, matching this shape exactly:\n"
     f"{_NARRATION_SHAPE}\n\n"
+    "{book_phrases}"
     "Claims:\n{claims}"
 )
 
 
 def render_narrate_redo(
-    place: str, title: str, claim_texts: list[str], narration: str, problems: list[str]
+    place: str,
+    title: str,
+    claim_texts: list[str],
+    narration: str,
+    problems: list[str],
+    book_phrases: Sequence[str] = (),
 ) -> str:
     """Render NARRATE_REDO_PROMPT, quoting the refused text and every
     problem back verbatim.
@@ -114,6 +145,7 @@ def render_narrate_redo(
     rendered = rendered.replace("{title}", title)
     rendered = rendered.replace("{narration}", narration)
     rendered = rendered.replace("{problems}", "\n".join(f"- {problem}" for problem in problems))
+    rendered = rendered.replace("{book_phrases}", _book_phrase_lines(book_phrases))
     return rendered.replace("{claims}", _claim_lines(claim_texts))
 
 
@@ -126,7 +158,10 @@ _SENTENCE_RULE = (
     "freely; only the facts are judged. A claim's \"(Also called: ...)\" words are "
     "judgments its sources make about it: a sentence that uses one of them about that "
     "claim is entailed on that point, and so is a sentence saying opinion on it is divided "
-    "when its judgments disagree. A sentence that praises, ranks or dramatizes "
+    "when its judgments truly oppose each other (praised against derided). A sentence that "
+    "turns what a claim says happened into something else (\"founded\" into \"opened\", "
+    "\"planned\" into \"built\") is not entailed. A sentence that is garbled or does not read "
+    "as plain English is not entailed. A sentence that praises, ranks or dramatizes "
     '("shaped everything that came after", "ever since", "the finest") beyond the words '
     'a claim or its "(Also called: ...)" list gives is not entailed: here a judgment is a '
     "fact, and a stronger one is a different fact."
@@ -143,6 +178,7 @@ JUDGE_SENTENCE_PROMPT = (
     "The reason is one sentence naming which claim supports it, or what no "
     "claim supports.\n\n"
     "{place_line}"
+    "{narration_block}"
     "Sentence:\n{sentence}\n\n"
     "Claims:\n{claims}"
 )
@@ -185,15 +221,28 @@ P5_VERDICT_SCHEMA: dict = {
 }
 
 
-def render_judge_sentence(sentence: str, claim_texts: list[str], place: str = "") -> str:
+#: The rest of the narration, shown so a word like "its" or "that collection" points
+#: where the narration says it does; the judge still judges the one sentence.
+_NARRATION_BLOCK = (
+    "The whole narration, for context only: judge the sentence below, and read the rest "
+    "only to tell what a word in it such as \"its\", \"that\" or \"they\" refers to.\n"
+    "{narration}\n\n"
+)
+
+
+def render_judge_sentence(
+    sentence: str, claim_texts: list[str], place: str = "", narration: str = ""
+) -> str:
     """Render JUDGE_SENTENCE_PROMPT for one sentence (str.replace), with the place the
-    narration is told at when given."""
+    narration is told at and the whole narration when given."""
     place_line = (
         _PLACE_LINE.replace("{aliases}", _place_aliases(place)).replace("{place}", place)
         if place
         else ""
     )
+    narration_block = _NARRATION_BLOCK.replace("{narration}", narration) if narration else ""
     rendered = JUDGE_SENTENCE_PROMPT.replace("{place_line}", place_line)
+    rendered = rendered.replace("{narration_block}", narration_block)
     rendered = rendered.replace("{sentence}", sentence)
     return rendered.replace("{claims}", _claim_lines(claim_texts))
 
@@ -210,6 +259,7 @@ NARRATE_REVISE_PROMPT = (
     f"{_VOICE_RULES}\n\n"
     "Answer as JSON only, matching this shape exactly:\n"
     f"{_NARRATION_SHAPE}\n\n"
+    "{book_phrases}"
     "Claims:\n{claims}"
 )
 
@@ -220,6 +270,7 @@ def render_narrate_revise(
     claim_texts: list[str],
     narration: str,
     refusals: list[tuple[str, str]],
+    book_phrases: Sequence[str] = (),
 ) -> str:
     """Render NARRATE_REVISE_PROMPT, quoting each refused sentence and the
     judge's reason back verbatim.
@@ -234,4 +285,5 @@ def render_narrate_revise(
     rendered = rendered.replace("{narration}", narration)
     lines = "\n".join(f'- "{sentence}": {reason}' for sentence, reason in refusals)
     rendered = rendered.replace("{refusals}", lines)
+    rendered = rendered.replace("{book_phrases}", _book_phrase_lines(book_phrases))
     return rendered.replace("{claims}", _claim_lines(claim_texts))

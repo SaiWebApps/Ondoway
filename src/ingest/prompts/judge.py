@@ -112,6 +112,7 @@ RESTATE_PROMPT = (
     '"event", "state", "belief" or "ambiguous".\n\n'
     "Answer as JSON only, matching this shape exactly:\n"
     f"{_RESTATE_SHAPE}\n\n"
+    "{others}"
     "Passage:\n{source}"
 )
 
@@ -129,8 +130,11 @@ P3_RESTATE_SCHEMA: dict = {
 }
 
 
-def render_restate(claim_text: str, span: str, reason: str, unit_text: str) -> str:
-    """Render RESTATE_PROMPT, quoting the judge's refusal back verbatim.
+def render_restate(
+    claim_text: str, span: str, reason: str, unit_text: str, others: Sequence[str] = ()
+) -> str:
+    """Render RESTATE_PROMPT, quoting the judge's refusal back verbatim, with the
+    story's other claims when there are any, so the restate never repeats them.
 
     Raises ValueError on an empty reason: a re-ask with nothing to fix is
     a caller bug, not a case worth prompting the model around.
@@ -140,6 +144,13 @@ def render_restate(claim_text: str, span: str, reason: str, unit_text: str) -> s
     rendered = RESTATE_PROMPT.replace("{claim}", claim_text)
     rendered = rendered.replace("{span}", span)
     rendered = rendered.replace("{reason}", reason)
+    other_lines = (
+        "The story's other claims already state these facts; never state any of them "
+        "again in this claim:\n" + "\n".join(f"- {text}" for text in others) + "\n\n"
+        if others
+        else ""
+    )
+    rendered = rendered.replace("{others}", other_lines)
     return rendered.replace("{source}", unit_text)
 
 

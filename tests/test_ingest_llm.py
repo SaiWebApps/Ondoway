@@ -138,7 +138,7 @@ def test_role_and_phase_tables_match_the_spec():
     assert dict(llm.ROLE_MODEL) == {
         "author": "claude-opus-5",
         "claim_judge": "claude-haiku-4-5",
-        "narration_judge": "claude-haiku-4-5",
+        "narration_judge": "claude-sonnet-5",
         "merge_judge": "claude-sonnet-5",
     }
     assert dict(llm.PHASE_ROLE) == {

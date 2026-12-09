@@ -444,9 +444,11 @@ def test_p6_merge_schema_stays_in_the_structured_output_subset_and_prompt_pins_t
     _walk_schema(prompts.P6_MERGE_SCHEMA)
     assert prompts.P6_MERGE_SCHEMA["properties"]["story"]["enum"] == ["same", "new", "supersedes"]
     item = prompts.P6_MERGE_SCHEMA["properties"]["claims"]["items"]
-    assert item["properties"]["verdict"]["enum"] == ["new", "same", "conflict", "covered"]
+    assert item["properties"]["verdict"]["enum"] == [
+        "new", "same", "conflict", "updated", "covered"
+    ]
     assert prompts.STORY_VERDICTS == ("same", "new", "supersedes")
-    assert prompts.CLAIM_VERDICTS == ("new", "same", "conflict", "covered")
+    assert prompts.CLAIM_VERDICTS == ("new", "same", "conflict", "updated", "covered")
     assert "A newer source is never right by default" in prompts.MERGE_PROMPT
 
     new_claims = [
@@ -598,6 +600,17 @@ def test_the_claim_judge_writes_its_reason_before_its_verdict():
     assert judge_prompts._VERDICT_SHAPE in prompts.JUDGE_CLAIM_PROMPT
 
 
+def test_the_merge_prompt_separates_an_update_over_time_from_a_disagreement():
+    """A newer book replaces an older fact only for a value that changes over time;
+    two books that disagree about a fixed fact, or name a style or look differently,
+    never make the newer one win."""
+    rules = prompts.MERGE_PROMPT
+    assert '"updated"' in rules and '"conflict"' in rules
+    assert "changes over time" in rules
+    assert "beaux-arts" in rules  # two names for one style are two descriptions
+    assert "never \"updated\" or \"conflict\"" in rules
+
+
 def test_the_merge_prompt_defines_covered_with_an_example_from_another_city():
     """Owner ruling 2026-09-21: `covered` — no single claim states everything
     but two or more TOGETHER do, same values — named by every handle joined
@@ -608,7 +621,7 @@ def test_the_merge_prompt_defines_covered_with_an_example_from_another_city():
     assert '"covered" when no single claim states everything' in rules
     assert "TOGETHER state everything the new claim states, with the same values" in rules
     assert 'joined by "+"' in rules
-    assert 'is "conflict" with that claim, never "covered"' in rules
+    assert '"conflict" or "updated" with that claim, never' in rules
     assert (
         '"The wrought-iron Eiffel Tower was completed in 1889." is "covered"' in rules
     )
@@ -751,8 +764,9 @@ def test_a_conflict_is_two_values_for_the_same_thing():
         )
         assert '"The Louvre is the most visited museum in Paris."' in rendered
         assert '"The Louvre is the largest museum in Paris."' in rendered
-        assert '"The Louvre holds 615,000 objects." gives two values for the same thing' in (
-            rendered
+        assert (
+            '"The Louvre holds 615,000 objects." gives two values for a count, which changes '
+            'over time: "updated"' in rendered
         )
         for nyc in ("Met", "Frick", "Gallery 760", "Fifth Ave"):
             assert nyc not in rendered.split("Answer as JSON")[0], nyc
@@ -814,6 +828,45 @@ def test_the_sentence_judge_is_told_where_the_narration_is_told():
     # No place given (the old call): no place line, nothing left unsubstituted.
     bare = prompts.render_judge_sentence("S.", ["c"])
     assert "The narration is told at" not in bare and "{place" not in bare
+
+
+def test_the_sentence_judge_reads_the_whole_narration_and_judges_one_sentence():
+    """The judge reads a sentence beside the rest of its narration, so a word like "its"
+    or "that collection" points where the narration says; it still judges that one
+    sentence. Without a narration (the old call) there is no context block."""
+    narration = (
+        "In 1939 Rebay ran a temporary museum on 54th Street. Its walls were grey velour."
+    )
+    judge = prompts.render_judge_sentence(
+        "Its walls were grey velour.", ["c"], narration=narration
+    )
+    assert "The whole narration, for context only" in judge
+    assert narration in judge
+    assert judge.index(narration) < judge.index("Sentence:\nIts walls were grey velour.")
+    bare = prompts.render_judge_sentence("S.", ["c"])
+    assert "for context only" not in bare and "{narration" not in bare
+
+
+def test_the_sentence_judge_refuses_a_changed_event_and_a_garbled_line():
+    """"Founded in 1870" is not "the doors opened in 1870", and a garbled sentence is
+    no story, whatever its facts."""
+    rule = prompts.JUDGE_SENTENCE_PROMPT
+    assert '"founded" into "opened"' in rule
+    assert "garbled or does not read as plain English is not entailed" in rule
+
+
+def test_the_narrator_never_tells_a_temporary_state_as_current():
+    """A closure, a renovation, a temporary move or a temporary show may be over by the
+    time a listener stands there, so the narrator tells it in the past, with its year
+    when a claim gives one, never as what is there now."""
+    for rendered in (
+        prompts.NARRATE_PROMPT, prompts.NARRATE_REDO_PROMPT, prompts.NARRATE_REVISE_PROMPT
+    ):
+        assert (
+            "A closure, a renovation, a temporary move or a temporary show is never told as "
+            "current" in rendered
+        )
+        assert "with its year when a claim gives one" in rendered
 
 
 def test_a_restate_keeps_the_passages_own_words():
