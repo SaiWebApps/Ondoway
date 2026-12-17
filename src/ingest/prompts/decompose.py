@@ -42,7 +42,7 @@ _SPAN_SENTENCE = (
 #: Slice 10 step 2 — one fact per claim. P1 had emitted compound claims
 #: (a relative clause stacking three facts, two facts joined by "and", a list
 #: beside its own items) against CONTEXT.md's "one atomic factual
-#: statement", and the merge could neither fold nor keep them. The carve-out
+#: statement", and the matching could neither join nor keep them. The carve-out
 #: is CONTEXT.md's own: a relation the source STATES is one claim naming
 #: both sides — never two events that merely follow each other. The worked
 #: example is from Rome, a place no calibration record or replay uses.
@@ -145,6 +145,18 @@ _WHOLE_QUOTATION = (
     "never split it across claims and never reduce it to a paraphrase."
 )
 
+#: A fact that loses these words reads as settled, and nothing after this step can tell.
+_TIME_LIMITED = (
+    "Keep what makes a fact temporary or unfinished. When the passage says something was "
+    "planned, under way, not yet open, closed for now, moved for a while or on show for a "
+    "time, the claim says so in plain words, with the year when the passage gives one: "
+    '"Work on the library\'s new wing was still under way.", never "The library has a new '
+    'wing."; "While its own building was closed, the gallery showed its paintings in a '
+    'former bank.", never "The gallery shows its paintings in a former bank." A fact that '
+    "is true only of a temporary home or show names that home or show as temporary in the "
+    "same claim, even when the passage says it was temporary in another sentence."
+)
+
 _RULES = (
     f"Every claim {_STANDS_ALONE}: a reader who has never seen the passage "
     "must be able to understand it with no other claim beside it, so "
@@ -152,6 +164,7 @@ _RULES = (
     "person or place instead.\n\n"
     f"{_ONE_FACT}\n\n"
     f"{_KEEP_JUDGMENTS}\n\n"
+    f"{_TIME_LIMITED}\n\n"
     f"{_OWN_WORDING}: the claim's own sentence must never repeat "
     f"{_EIGHT_WORD_RUN} outside a quotation you attribute to a named "
     f"speaker. {_WHOLE_QUOTATION} {_SPAN_SENTENCE}\n\n"

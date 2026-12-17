@@ -25,8 +25,8 @@ def test_the_report_counts_refusals_with_and_without_the_name_exemption(tmp_path
     beats = [
         _beat("named", "Rebay ran the Museum of Non-Objective Painting for him.",
               "the Museum of Non-Objective Painting on 54th St"),
-        _beat("phrasing", "He was an avid collector of Asian art from youth.",
-              "an avid collector of Asian art and a patron"),
+        _beat("phrasing", "He was a quiet man who gave all he had.",
+              "a quiet man who gave all of it away"),
         _beat(
             "clean",
             "The building was finished in 1959.",
@@ -110,8 +110,8 @@ def test_the_report_measures_a_record_it_cannot_parse_against_its_spans(tmp_path
     (a legacy or half-written one) is still measured, against its spans."""
     beat = _beat(
         "odd",
-        "He was an avid collector of Asian art and later sold it all.",
-        "an avid collector of Asian art and a patron",
+        "He was a quiet man who gave all of it and later left.",
+        "a quiet man who gave all of it away",
     )
     del beat["beat_type"]
     path = tmp_path / "beats.json"
@@ -120,4 +120,5 @@ def test_the_report_measures_a_record_it_cannot_parse_against_its_spans(tmp_path
     rc = report.main(["--file", str(path), "--run", "7", "--books-root", str(tmp_path)])
 
     assert rc == 0
-    assert "odd longest=7 name=no ordinary=3 refused=yes" in capsys.readouterr().out
+    [line, _totals] = capsys.readouterr().out.splitlines()
+    assert line.startswith("odd longest=8 name=no") and "refused=yes" in line

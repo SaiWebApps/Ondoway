@@ -107,7 +107,7 @@ import re
 import uuid
 from collections.abc import Callable, Sequence
 from dataclasses import asdict, dataclass
-from types import MappingProxyType
+from types import MappingProxyType, SimpleNamespace
 from typing import Literal, Protocol
 
 from src import model_registry
@@ -131,14 +131,15 @@ PHASE_ROLE: MappingProxyType[str, str] = MappingProxyType(
         "P1": "author",
         "P2": "author",
         "P3": "claim_judge",
+        "TODAY": "narration_judge",
+        "MATCH": "merge_judge",
         "P4": "author",
         "P5": "narration_judge",
-        "P6": "merge_judge",
     }
 )
 
 #: Phases that must go through the Batch API rather than the sync path.
-BATCH_PHASES: frozenset[str] = frozenset({"P1", "P3", "P5"})
+BATCH_PHASES: frozenset[str] = frozenset({"P1", "P3", "TODAY", "P5"})
 
 #: Roles that judge another role's output — never the author's own model id
 #: (JudgeIsAuthor, both at construction and per-response; see later steps).
@@ -156,8 +157,27 @@ PRICES_USD_PER_MTOK: MappingProxyType[str, tuple[float, float]] = MappingProxyTy
 #: The date the shared model settings' prices were last checked.
 PRICES_CACHED_ON = model_registry.prices_checked()
 
-#: Batch API pricing multiplier applied to every batch-phase row.
+#: Batch API pricing multiplier applied to every batch-phase row. Web searches are
+#: priced in full on both transports.
 BATCH_DISCOUNT = 0.5
+
+#: What one web search costs, read from the shared model settings.
+WEB_SEARCH_USD: float = model_registry.price_per_web_search(ROLE_MODEL["narration_judge"])
+
+#: The most web searches one look-up request may run: one story's facts.
+WEB_SEARCHES_PER_REQUEST: int = 10
+
+#: The tools a phase's requests carry. Only the look-up (TODAY) may search the web, and it
+#: calls web search directly, so `max_uses` caps it. Web search always cites its sources,
+#: which the provider refuses beside a JSON answer schema, so its answers are read as text.
+PHASE_TOOLS: MappingProxyType[str, dict] = MappingProxyType({
+    "TODAY": {
+        "type": "web_search_20260318",
+        "name": "web_search",
+        "max_uses": WEB_SEARCHES_PER_REQUEST,
+        "allowed_callers": ["direct"],
+    },
+})
 
 
 def same_model(a: str, b: str) -> bool:
@@ -204,6 +224,8 @@ class Usage:
     batch: bool
     batch_id: str | None
     request_id: str | None
+    #: Web searches the answer ran, billed beside its tokens.
+    web_searches: int = 0
 
 
 @dataclass(frozen=True)
@@ -221,9 +243,13 @@ class BatchFailure:
     """One batch unit that did not come back as a usable Completion."""
 
     custom_id: str
-    result_type: Literal["errored", "canceled", "expired", "missing"]
+    result_type: Literal[
+        "errored", "canceled", "expired", "missing", "empty", "truncated", "paused"
+    ]
     error_message: str | None
     batch_id: str
+    #: What an answer that came back unusable was billed; None when there was no answer.
+    usage: Usage | None = None
 
 
 @dataclass(frozen=True)
@@ -236,6 +262,8 @@ class PhaseCall:
     calls_per_unit: int
     overhead_tokens: int
     expected_output_tokens: int
+    #: Web searches each call is expected to run.
+    searches_per_unit: float = 0.0
 
 
 @dataclass(frozen=True)
@@ -285,6 +313,7 @@ class MockAnswer:
     input_tokens: int = 0
     output_tokens: int = 0
     stop_reason: str = "end_turn"
+    web_searches: int = 0
 
 
 @dataclass(frozen=True)
@@ -357,6 +386,26 @@ class MockScriptExhausted(LlmError):  # noqa: N818 — pinned name is the spec/t
     """A MockClient answer/batch_answers script had no entry left for the
     role (sync) or custom_id (batch) being called — the mock never
     fabricates an answer."""
+
+
+def _unusable(
+    text: str, stop_reason: str | None
+) -> tuple[Literal["empty", "truncated", "paused"], str] | None:
+    """Why one batch answer cannot be used, or None when it can. A batch request cannot be
+    resumed, so one that paused mid-search is unusable however much text it has."""
+    if stop_reason == "pause_turn":
+        return "paused", "paused before it finished searching"
+    if not text.strip():
+        return "empty", "returned empty text"
+    if stop_reason == "max_tokens":
+        return "truncated", "truncated at max_tokens"
+    return None
+
+
+def _searches(usage: object) -> int:
+    """The web searches a response's usage reports; 0 when it ran none."""
+    server = getattr(usage, "server_tool_use", None)
+    return int(getattr(server, "web_search_requests", 0) or 0)
 
 
 # ── ModelClient contract (decisions.vocabulary_pinned) ──────────────────────
@@ -490,6 +539,7 @@ def _price_plan(
             batch = call.phase in BATCH_PHASES
             if batch:
                 usd *= BATCH_DISCOUNT
+            usd += row_calls * call.searches_per_unit * WEB_SEARCH_USD
             rows.append(
                 PhaseCost(
                     phase=call.phase,
@@ -643,6 +693,7 @@ class MockClient:
                 batch=False,
                 batch_id=None,
                 request_id=None,
+                web_searches=answer.web_searches,
             ),
             stop_reason=answer.stop_reason,
         )
@@ -667,10 +718,9 @@ class MockClient:
         EstimateNotPrinted, zero calls; (3) draw each unit's scripted
         `batch_answers[custom_id]` entry (MockScriptExhausted naming the
         custom_id if none is scripted — the mock never fabricates a batch
-        answer, same as complete()); a MockFailure entry is surfaced as a
-        BatchFailure in the result, never dropped; (4) post-response
-        checks on every MockAnswer entry -> EmptyCompletion,
-        TruncatedCompletion, JudgeIsAuthor (same as complete())."""
+        answer, same as complete()); a MockFailure entry, or an answer that is
+        empty or cut off, is surfaced as a BatchFailure in the result, never
+        dropped; (4) JudgeIsAuthor (same as complete())."""
         if role not in ROLE_MODEL:
             raise UnknownRole(f"unknown role {role!r}")
         if phase not in PHASE_ROLE:
@@ -718,17 +768,14 @@ class MockClient:
                 continue
 
             answer = scripted
-            if not answer.text.strip():
-                raise EmptyCompletion(
-                    f"role {role!r} phase {phase!r} custom_id {custom_id!r} returned "
-                    "empty text"
+            unusable = _unusable(answer.text, answer.stop_reason)
+            if unusable is not None:
+                results[custom_id] = BatchFailure(
+                    custom_id, *unusable, batch_id,
+                    Usage(answer.input_tokens, answer.output_tokens, 0, 0, True, batch_id, None,
+                          answer.web_searches),
                 )
-            if answer.stop_reason == "max_tokens":
-                raise TruncatedCompletion(
-                    f"role {role!r} phase {phase!r} custom_id {custom_id!r} truncated "
-                    "at max_tokens",
-                    answer.text,
-                )
+                continue
             if role in JUDGE_ROLES:
                 author_model = self.roles.get("author")
                 if author_model is not None and same_model(answer.model_id, author_model):
@@ -748,6 +795,7 @@ class MockClient:
                     batch=True,
                     batch_id=batch_id,
                     request_id=None,
+                    web_searches=answer.web_searches,
                 ),
                 stop_reason=answer.stop_reason,
             )
@@ -879,12 +927,13 @@ class AnthropicClient:
         return result
 
     def _message_kwargs(
-        self, role: str, prompt: str, schema: dict | None, max_tokens: int
+        self, role: str, prompt: str, schema: dict | None, max_tokens: int, phase: str
     ) -> dict[str, object]:
         """The EXACT pinned request body (decisions.sdk_shapes): {model,
         max_tokens, messages: [{role: 'user', content: prompt}]} plus
-        output_config iff `schema` is not None — no thinking, no system, no
-        prefill, no output_format. Shared by the sync path (the kwargs of
+        output_config iff `schema` is not None, and the phase's tools
+        (`PHASE_TOOLS`) iff it has any — no thinking, no system, no prefill, no
+        output_format. Shared by the sync path (the kwargs of
         sdk.messages.create) and the batch path (each unit's `params`) so
         one transport's shape can never drift from the other's."""
         kwargs: dict[str, object] = {
@@ -894,6 +943,8 @@ class AnthropicClient:
         }
         if schema is not None:
             kwargs["output_config"] = {"format": {"type": "json_schema", "schema": schema}}
+        if phase in PHASE_TOOLS:
+            kwargs["tools"] = [PHASE_TOOLS[phase]]
         return kwargs
 
     def complete(
@@ -936,7 +987,7 @@ class AnthropicClient:
 
         sdk = self._get_sdk()
         response = sdk.messages.create(  # type: ignore[attr-defined]
-            **self._message_kwargs(role, prompt, schema, max_tokens)
+            **self._message_kwargs(role, prompt, schema, max_tokens, phase)
         )
 
         content = getattr(response, "content", None) or []
@@ -975,9 +1026,40 @@ class AnthropicClient:
                 batch=False,
                 batch_id=None,
                 request_id=getattr(response, "id", None),
+                web_searches=_searches(usage),
             ),
             stop_reason=stop_reason,
         )
+
+    def _collect(self, batch_id: str) -> tuple[dict, dict[str, int]]:
+        """Every entry of a finished round, read by the shared reader one entry at a time:
+        it raises on an answer with no text, which read together loses the whole round.
+        Also the web searches each answer ran, which the shared reader does not keep."""
+        from src.tour import batch_transport as _bt
+
+        collected: dict = {}
+        searches: dict[str, int] = {}
+        for entry in self._get_sdk().messages.batches.results(batch_id):
+            message = getattr(entry.result, "message", None)
+            searches[entry.custom_id] = _searches(getattr(message, "usage", None))
+            only = SimpleNamespace(messages=SimpleNamespace(
+                batches=SimpleNamespace(results=lambda _id, entry=entry: [entry])
+            ))
+            try:
+                collected |= _bt.collect_results(batch_id, client=only)
+            except ValueError as exc:
+                billed = getattr(getattr(entry.result, "message", None), "usage", None)
+                collected[entry.custom_id] = BatchFailure(
+                    entry.custom_id, "empty", str(exc), batch_id,
+                    None if billed is None else Usage(
+                        getattr(billed, "input_tokens", 0) or 0,
+                        getattr(billed, "output_tokens", 0) or 0,
+                        getattr(billed, "cache_creation_input_tokens", 0) or 0,
+                        getattr(billed, "cache_read_input_tokens", 0) or 0,
+                        True, batch_id, None, searches[entry.custom_id],
+                    ),
+                )
+        return collected, searches
 
     def complete_batch(
         self,
@@ -1005,15 +1087,9 @@ class AnthropicClient:
         The result is built by iterating the SUBMITTED prompts, never the
         results stream: a unit the provider never mentions surfaces as
         BatchFailure('missing') instead of vanishing, and an errored,
-        canceled or expired unit keeps its provider error text.
-
-        EmptyCompletion is not reachable on this path: an empty-text
-        SUCCEEDED unit raises ValueError from inside collect_results (via
-        certification_provider._response_text) for the whole collection
-        first. That is src/tour behaviour, disclosed in
-        decisions.call_order / out_of_scope and not fixed by this slice; the
-        check is kept so the two clients read alike and so it still holds if
-        src/tour ever stops raising.
+        canceled or expired unit keeps its provider error text. An answer that
+        came back empty or cut off is a BatchFailure with what it was billed:
+        one bad answer never costs the round its other answers.
         """
         if role not in ROLE_MODEL:
             raise UnknownRole(f"unknown role {role!r}")
@@ -1045,7 +1121,7 @@ class AnthropicClient:
         from src.tour import batch_transport as _bt
 
         requests = [
-            (custom_id, self._message_kwargs(role, prompt, schema, max_tokens))
+            (custom_id, self._message_kwargs(role, prompt, schema, max_tokens, phase))
             for custom_id, prompt in prompts
         ]
         batch = _bt.submit_batch(requests, client=self._get_submit_sdk())
@@ -1096,12 +1172,15 @@ class AnthropicClient:
             retrieve_error_backoff_s=BATCH_POLL_ERROR_BACKOFF_S,
             not_found_grace_s=BATCH_NOT_FOUND_GRACE_S,
         )
-        collected = _bt.collect_results(batch_id, client=self._get_sdk())
+        collected, searches = self._collect(batch_id)
 
         author_model = self.roles.get("author")
         results: dict[str, Completion | BatchFailure] = {}
         for custom_id, _prompt in prompts:
             unit = collected.get(custom_id)
+            if isinstance(unit, BatchFailure):
+                results[custom_id] = unit
+                continue
             if unit is None:
                 results[custom_id] = BatchFailure(
                     custom_id=custom_id,
@@ -1123,17 +1202,20 @@ class AnthropicClient:
             text = response.body.decode("utf-8")
             model_id = response.model
             stop_reason = response.stop_reason
-            if not text.strip():
-                raise EmptyCompletion(
-                    f"role {role!r} phase {phase!r} custom_id {custom_id!r} returned "
-                    "empty text"
-                )
-            if stop_reason == "max_tokens":
-                raise TruncatedCompletion(
-                    f"role {role!r} phase {phase!r} custom_id {custom_id!r} truncated "
-                    "at max_tokens",
-                    text,
-                )
+            usage = Usage(
+                input_tokens=response.input_tokens,
+                output_tokens=response.output_tokens,
+                cache_creation_input_tokens=response.cache_creation_input_tokens,
+                cache_read_input_tokens=response.cache_read_input_tokens,
+                batch=True,
+                batch_id=batch_id,
+                request_id=response.provider_request_id,
+                web_searches=searches.get(custom_id, 0),
+            )
+            unusable = _unusable(text, stop_reason)
+            if unusable is not None:
+                results[custom_id] = BatchFailure(custom_id, *unusable, batch_id, usage)
+                continue
             if (
                 role in JUDGE_ROLES
                 and author_model is not None
@@ -1147,15 +1229,7 @@ class AnthropicClient:
             results[custom_id] = Completion(
                 text=text,
                 model_id=model_id,
-                usage=Usage(
-                    input_tokens=response.input_tokens,
-                    output_tokens=response.output_tokens,
-                    cache_creation_input_tokens=response.cache_creation_input_tokens,
-                    cache_read_input_tokens=response.cache_read_input_tokens,
-                    batch=True,
-                    batch_id=batch_id,
-                    request_id=response.provider_request_id,
-                ),
+                usage=usage,
                 stop_reason=stop_reason,
             )
         return results

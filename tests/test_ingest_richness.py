@@ -6,7 +6,7 @@ trustworthy if the pipeline side uses the REAL narrate prompt over the REAL P4 c
 the book side differs from it ONLY in its source, and the blind key really decides the tally.
 
 Mutation proofs (each must turn a test red):
-- pipeline_prompt building its own claim lines instead of narrate.resolved_claim_texts ->
+- pipeline_prompt building its own claim lines instead of narrate.claim_texts ->
   test_pipeline_prompt_is_the_production_narrate_prompt.
 - book_prompt keeping "using only the claims below" ->
   test_book_prompt_swaps_the_source_and_keeps_every_voice_rule.
@@ -47,7 +47,6 @@ def _judged(unit: Unit, cid: str, span: str, text: str) -> JudgedClaim:
     return JudgedClaim(
         draft=ClaimDraft(claim_id=cid, text=text, kind="event", source=unit.source(span)),
         verdict=Verdict(judge_model="m", entailed=True, bound_to="x" * 64),
-        judgments=("celebrated",) if cid == "c02" else (),
     )
 
 
@@ -90,8 +89,7 @@ def test_pipeline_prompt_is_the_production_narrate_prompt(tmp_path):
     job, _u, stop = _job(tmp_path)
     story, judged = rich.pick_story(rich.load_job(job), stop)
     expected = prompts.render_narrate(story["place"], story["title"],
-                                      narrate.resolved_claim_texts(judged))
-    assert "(Also called: celebrated)" in expected  # P4's judgment lines are really there
+                                      narrate.claim_texts(judged))
     assert rich.pipeline_prompt(story, judged) == expected
 
 

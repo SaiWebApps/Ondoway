@@ -29,7 +29,7 @@ def with_pointer(source: dict[str, Any], chunk_text: str) -> dict[str, Any]:
     and the (whitespace-normalized) span.
 
     A test fixture carries both — the committed corpus keeps only the pointer
-    (`run.beat_record`), but a test beat is built and stamped in memory, where
+    (`write.beat_record`), but a test beat is built and stamped in memory, where
     `stamp` binds the verdict over the embedded span. The span stored is the
     located passage normalized, so it equals what `Source.recover` yields."""
     raw = gates.locate_raw_span(source["span"], chunk_text)

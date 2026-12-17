@@ -43,6 +43,28 @@ audio owed. Every kept line is re-checked where it now lands; a line that is
 no longer true is dropped — silence over wrongness — its script rewritten at
 once and its audio caught up in the background.
 
+## Story quality
+
+**Gravity**:
+How strongly a place pulls visitors, from 1 (little known) to 5 (world famous).
+It decides how many stories a place can carry and how short a story may be:
+a single striking fact can stand alone at a low-gravity place, while at a
+high-gravity place short pieces are joined into fewer, stronger stories.
+_Avoid_: importance tier (the code's name for the same number)
+
+**Publishable story**:
+A story that is true after its facts are looked up, tells the listener where
+to look, and is worth hearing — a person, an event, or something to see or
+remember. A list of dates, hours or past shows is never publishable.
+
+**Fact label**:
+How sure a fact is, which decides how a story may say it. Exactly one of
+five: fact (settled and sourced, told plainly), changed (true once, told
+with its time), legend (a tale that may not have happened, told as a tale),
+fiction (a film or book set at the place, told as fiction), disputed (real
+sources disagree, told as a range or both views).
+_Avoid_: confidence, verified, doubtful
+
 ## Doors and hours
 
 **Door**:

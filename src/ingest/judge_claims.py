@@ -14,15 +14,13 @@ model id the RESPONSE reported, never the configured one.
 
 from __future__ import annotations
 
-import json
-import re
-from collections.abc import Callable, Sequence
-from typing import Any, NoReturn
+from collections.abc import Callable, Mapping, Sequence
+from typing import Literal, NoReturn
 
 from pydantic import BaseModel, ConfigDict
 
 from src.ingest import llm, model, prompts
-from src.ingest.decompose import ClaimDraft, UnitHeld
+from src.ingest.decompose import ClaimDraft, UnitHeld, extract_json_object
 from src.ingest.gates import (
     KIND_RESPONSE_VALUES,
     claim_gates,
@@ -56,7 +54,10 @@ P3_OMISSIONS_EXPECTED_OUTPUT_TOKENS: int = 2_000
 #: `-{claim_id}-jN` must fit the Batch API's 64-character limit.
 _CUSTOM_ID_KEY_CAP = 48
 
-_JSON_OBJECT_RE = re.compile(r"\{.*\}", re.S)
+#: How sure a fact is, which decides how a story may say it: plainly; with its time, since
+#: it was true once and is different now; as a tale that may not have happened; as a film's
+#: or a book's story; or with both views, since real sources disagree.
+FactLabel = Literal["fact", "changed", "legend", "fiction", "disputed"]
 
 
 class JudgedClaim(BaseModel):
@@ -66,18 +67,31 @@ class JudgedClaim(BaseModel):
 
     draft: ClaimDraft
     verdict: model.Verdict
-    #: The judgment words the claim's OTHER sources make that its text does
-    #: not carry (`model.claim_judgments`), shown to P4/P5 beside the text
-    #: (ADR-0004). Empty for a claim fresh from P3; `run.judged_of_beat`
-    #: fills it for a rerun.
-    judgments: tuple[str, ...] = ()
+    #: The other books that say exactly the same thing, found when the facts of a place
+    #: are matched (`match`). Empty for a claim fresh from P3.
+    also_told_by: tuple[model.Source, ...] = ()
+    #: The book's year, when the fact was true then and may be over now: it is told as of
+    #: that year. Facts written before the look-up step carry it; a look-up clears it
+    #: (`lookups.settled`). None for a fact that can be told as it stands.
+    dated: int | None = None
+    #: Where a correction came from and when it was looked up (`lookups`), for a fact its
+    #: book gets wrong. Its text is then the correction, not what the book says.
+    corrected_from: tuple[str, ...] = ()
+    corrected_on: str | None = None
+    #: How sure the fact is, set by its look-up (`lookups`); "fact" until one says otherwise.
+    label: FactLabel = "fact"
+
+    @property
+    def sources(self) -> tuple[model.Source, ...]:
+        """Every book that states the claim, its own first."""
+        return (self.draft.source, *self.also_told_by)
 
 
 #: The P3 cost-estimate plan, priced PER CLAIM (estimate it over the
 #: claims' texts): the first judge call, the author's restate, the
 #: re-judge, and the second look at a refused claim as written. The last
 #: three rows are a CEILING — every claim is priced as if refused once;
-#: run.REASK_RATES weights them by the measured refusal rate.
+#: the rates in `pricing.BOOK_PLAN` weigh them by the measured refusal rate.
 P3_PLAN: tuple[llm.PhaseCall, ...] = (
     llm.PhaseCall(
         phase="P3",
@@ -145,20 +159,6 @@ def omissions_custom_id(unit: Unit) -> str:
     return f"{unit.key[:_CUSTOM_ID_KEY_CAP]}-om1"
 
 
-def _extract_json_object(text: str) -> Any | None:
-    try:
-        return json.loads(text)
-    except (json.JSONDecodeError, ValueError):
-        pass
-    match = _JSON_OBJECT_RE.search(text)
-    if match is None:
-        return None
-    try:
-        return json.loads(match.group(0))
-    except (json.JSONDecodeError, ValueError):
-        return None
-
-
 #: The kinds the judge may answer (CONTEXT.md); never `ambiguous` — the
 #: judge is asked to decide, and the prompt tells it unclear means state.
 VERDICT_KINDS: tuple[str, str, str] = ("event", "state", "belief")
@@ -168,7 +168,7 @@ def parse_verdict(text: str) -> dict | None:
     """Turn one raw P3 answer into `{'entailed': bool, 'reason': str,
     'kind': str}`, or None (a missing kind is not a verdict: the schema
     requires it, so an answer without one did not come from the schema)."""
-    parsed = _extract_json_object(text)
+    parsed = extract_json_object(text)
     if not isinstance(parsed, dict) or set(parsed.keys()) != {"entailed", "reason", "kind"}:
         return None
     if not isinstance(parsed["entailed"], bool) or not isinstance(parsed["reason"], str):
@@ -186,7 +186,7 @@ def parse_omissions(text: str) -> tuple[list[dict], list[dict]] | None:
     before slice 10) reads as nothing compound; a single malformed item in
     either list makes the whole answer unreadable.
     """
-    parsed = _extract_json_object(text)
+    parsed = extract_json_object(text)
     if not isinstance(parsed, dict) or set(parsed.keys()) not in (
         {"omitted"},
         {"omitted", "compound"},
@@ -212,7 +212,7 @@ def parse_omissions(text: str) -> tuple[list[dict], list[dict]] | None:
 
 def parse_restated(text: str) -> dict | None:
     """Turn one raw restate answer into a `{text, kind, span}` item, or None."""
-    parsed = _extract_json_object(text)
+    parsed = extract_json_object(text)
     if not isinstance(parsed, dict) or set(parsed.keys()) != {"text", "kind", "span"}:
         return None
     if not isinstance(parsed["text"], str) or not isinstance(parsed["span"], str):
@@ -338,8 +338,11 @@ def _restate_round(
     unit: Unit,
     client: llm.ModelClient,
     failures: dict[str, str] | None = None,
+    others: Mapping[str, Sequence[str]] | None = None,
 ) -> list[ClaimDraft]:
-    """The single author re-ask for every refused claim, in one P1 batch.
+    """The single author re-ask for every refused claim, in one P1 batch, each
+    shown its story's other claims (`others`, by claim id) so the restate never
+    states one of them again.
     An unreadable restate holds the unit, same as an unreadable P1 answer
     on its second attempt would. With `failures`, a per-request transport
     failure is isolated to its story by the caller instead (the round now
@@ -352,7 +355,10 @@ def _restate_round(
         prompts_=[
             (
                 restate_custom_id(unit, draft.claim_id),
-                prompts.render_restate(draft.text, draft.source.span, reason, unit.text),
+                prompts.render_restate(
+                    draft.text, draft.source.span, reason, unit.text,
+                    (others or {}).get(draft.claim_id, ()),
+                ),
             )
             for draft, reason in refused
         ],
@@ -594,7 +600,15 @@ def _judge_many(
         restated = []
         restate_failures: dict[str, str] = {}
         restate_answers = _restate_round(
-            emit, refused, unit, client, failures=restate_failures if isolate else None
+            emit, refused, unit, client, failures=restate_failures if isolate else None,
+            others={
+                draft.claim_id: [
+                    by_id[other].text
+                    for other in ids_by_story[story_of[draft.claim_id]]
+                    if other != draft.claim_id
+                ]
+                for draft, _reason in refused
+            },
         )
         absorb(
             restate_failures,

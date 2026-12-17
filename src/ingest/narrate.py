@@ -7,8 +7,7 @@ the shapes below.
 the story's judged claims' TEXTS — never a span, never the unit — and
 makes one sync `client.complete()` call under the `author` role (P4 is
 not one of `llm.BATCH_PHASES`). It returns a `NarrationDraft`: the text,
-`model.claims_hash` over those texts (every P3 survivor is resolved until
-P6 says otherwise), the author model id the RESPONSE reported, and the
+`model.claims_hash` over those texts, the author model id the RESPONSE reported, and the
 spoken duration at `SPOKEN_WPM`.
 
 A draft, not a `model.Narration`: that record requires a judge verdict,
@@ -19,14 +18,17 @@ validator refuses.
 The code gate (`narration_gates`) runs on every answer: no
 `NARRATION_LIFT_GATE_RUN`-word (seven) run with ANY claim span outside an
 attributed quotation or a proper name (owner ruling 2026-09-13; the validator's
-floor is eight) (`gates.lift` per span — the author never saw the spans, so a
-run is a memorised source, which is the same defect), no provenance leak
+floor is eight) (`model.lift_runs` per passage, every copied phrase reported at
+once), no provenance leak
 (`gates.provenance_leak`, with the publisher names the caller passes from
 the source's manifest), no framing verb (`gates.framing`). A failing
 answer emits `narration_refused` and buys exactly ONE re-ask
 (`prompts.render_narrate_redo`, the refused text and every reason quoted
-back); a second failure emits `beat_held` and raises `BeatHeld` with
-phase 'P4'. A third call never happens.
+back). Both asks show the writer the claims' phrases that are the book's own
+words (`book_phrases`). When only copying is left after that, the author writes just the
+copying sentences again (`reword_copied`), twice at most. No sentence is ever cut: the
+next one can depend on it. Any other failure, or copying that stays, emits `beat_held`
+and raises `BeatHeld` with phase 'P4'.
 
 `BeatHeld` subclasses `decompose.UnitHeld` so a runner that stops on a
 held unit stops on a held beat too; its key is the story's slug, since a
@@ -35,15 +37,14 @@ narration is per beat, not per chunk.
 
 from __future__ import annotations
 
-import json
 import re
 from collections.abc import Callable, Mapping, Sequence
-from typing import Any, NoReturn
+from typing import Any, NoReturn, TypeVar
 
 from pydantic import BaseModel, ConfigDict
 
 from src.ingest import gates, llm, model, prompts
-from src.ingest.decompose import UnitHeld
+from src.ingest.decompose import UnitHeld, extract_json_object
 from src.ingest.group import Story
 from src.ingest.judge_claims import JudgedClaim
 
@@ -57,18 +58,14 @@ NARRATION_LIFT_GATE_RUN: int = 7
 
 P4_MAX_TOKENS: int = 16_000  # thinking-inclusive; tests/test_ingest_output_caps.py
 
-#: What the estimate prices per narration — a projection: ~150 words of
-#: prose plus thinking at ~1x (Opus).
-P4_EXPECTED_OUTPUT_TOKENS: int = 1_000  # job 1: P2+P4 sync output 24,503 over 27 calls
+#: What the estimate prices per narration: about 300 measured over 463 calls.
+P4_EXPECTED_OUTPUT_TOKENS: int = 350
 
 #: Words a minute of narrated speech. The same 150 the tour engine's
 #: audio clock uses (`src.tour.routing.beat_spoken_seconds`'s fallback and
 #: `src.tour.generation.SPOKEN_WPM`), spelled here rather than imported
 #: because the corpus side never depends on the engine that consumes it.
 SPOKEN_WPM: int = 150
-
-_JSON_OBJECT_RE = re.compile(r"\{.*\}", re.S)
-
 
 class BeatHeld(UnitHeld):
     """A beat could not produce a usable narration after the single re-ask.
@@ -77,9 +74,13 @@ class BeatHeld(UnitHeld):
     the item P4/P5 hold, and the story slug is its identity within a job.
     """
 
-    def __init__(self, story_slug: str, phase: str, reason: str) -> None:
+    def __init__(
+        self, story_slug: str, phase: str, reason: str, failed_on: Sequence[str] = ()
+    ) -> None:
         super().__init__(story_slug, phase, reason)
         self.story_slug = story_slug
+        #: The phrases it failed on, when the reason is about what it said.
+        self.failed_on = tuple(failed_on)
 
 
 class NarrationDraft(BaseModel):
@@ -121,20 +122,6 @@ def duration_sec(text: str) -> int:
     return round(words / SPOKEN_WPM * 60)
 
 
-def _extract_json_object(text: str) -> Any | None:
-    try:
-        return json.loads(text)
-    except (json.JSONDecodeError, ValueError):
-        pass
-    match = _JSON_OBJECT_RE.search(text)
-    if match is None:
-        return None
-    try:
-        return json.loads(match.group(0))
-    except (json.JSONDecodeError, ValueError):
-        return None
-
-
 #: A JSON escape the author double-escaped ("Carr\\u00e8re"), which json.loads leaves as
 #: six literal characters a voice reads out as code (job-B replays r1-r4, 2026-10-01).
 _LITERAL_UNICODE_ESCAPE_RE = re.compile(r"\\u([0-9a-fA-F]{4})")
@@ -143,20 +130,37 @@ _LITERAL_UNICODE_ESCAPE_RE = re.compile(r"\\u([0-9a-fA-F]{4})")
 def parse_narration(text: str) -> str | None:
     """Turn one raw P4 answer into its narration text, or None. A literal \\uXXXX
     escape left in the text is decoded to its character."""
-    parsed = _extract_json_object(text)
+    parsed = extract_json_object(text)
     if not isinstance(parsed, dict) or set(parsed.keys()) != {"narration"}:
         return None
     if not isinstance(parsed["narration"], str) or not parsed["narration"].strip():
         return None
-    return _LITERAL_UNICODE_ESCAPE_RE.sub(lambda m: chr(int(m.group(1), 16)), parsed["narration"])
+    return _decoded(parsed["narration"])
 
 
-def resolved_claim_texts(claims: Sequence[JudgedClaim]) -> list[str]:
-    """The claim lines P4 writes from and P5 judges against, in claim order:
-    each text with its sources' judgments beside it (`model.narration_line`,
-    ADR-0004). `draft_from` hashes these same lines, so the draft's hash is
-    the one P7's validator recomputes from the beat's claims and sources."""
-    return [model.narration_line(claim.draft.text, list(claim.judgments)) for claim in claims]
+def _decoded(text: str) -> str:
+    """`text` with every literal \\uXXXX escape turned into its character."""
+    return _LITERAL_UNICODE_ESCAPE_RE.sub(lambda m: chr(int(m.group(1), 16)), text)
+
+
+def claim_texts(claims: Sequence[JudgedClaim]) -> list[str]:
+    """The claim texts P4 writes from and P5 checks against, in claim order.
+    `draft_from` hashes these same texts, so the draft's hash is the one the commit
+    check recomputes from the beat's claims."""
+    return [claim.draft.text for claim in claims]
+
+
+def told_line(claim: JudgedClaim) -> str:
+    """The claim as the writer and the checker read it: one that may be over now says so,
+    and so does one that is not plain, settled fact (`prompts.LABEL_MARKS`)."""
+    marks = [f"[true in {claim.dated}, may be over now]"] if claim.dated else []
+    if claim.label in prompts.LABEL_MARKS:
+        marks.append(prompts.LABEL_MARKS[claim.label])
+    return " ".join([claim.draft.text, *marks])
+
+
+def told_lines(claims: Sequence[JudgedClaim]) -> list[str]:
+    return [told_line(claim) for claim in claims]
 
 
 def claim_spans(claims: Sequence[JudgedClaim]) -> list[str]:
@@ -182,21 +186,25 @@ def publishers_from_manifest(manifest: Mapping[str, Any]) -> list[str]:
 
 
 def narration_gates(
-    text: str, spans: Sequence[str], publishers: Sequence[str] = ()
+    text: str, spans: Sequence[str], publishers: Sequence[str] = (),
+    claims: Sequence[str] = (),
 ) -> list[str]:
     """The P4 code gate over one narration; never short-circuits.
 
-    Returns one reason per failing gate in the fixed order lift (the first
-    span whose run clears `gates.LIFT_RUN_LENGTH`), provenance_leak (every
-    match, quoted), framing (every match, quoted). [] for a clean narration.
+    Returns the reasons in the fixed order lift (one per copied phrase, every one
+    found, so a single rewrite can fix them all), provenance_leak (every match,
+    quoted), framing (every match, quoted), stray (characters no voice can read). [] for
+    a clean narration. `claims` are the story's claim texts: a story about a written work
+    may say "the book" and "the author", though never a publisher's name.
     """
-    reasons: list[str] = []
-    for span in spans:
-        lift_reason = gates.lift(text, span, run_length=NARRATION_LIFT_GATE_RUN, context=spans)
-        if lift_reason is not None:
-            reasons.append(lift_reason.replace("from the unit", "from its source passage"))
-            break
+    reasons = [
+        f"lift: {run['text']!r} copied verbatim from its source passage"
+        for run in copied_runs(text, spans)
+    ]
     leaks = gates.provenance_leak(text, publishers)
+    if gates.tells_of_a_written_work(claims):
+        about_the_work = {"the book", "this book", "the author"}
+        leaks = [leak for leak in leaks if leak.lower() not in about_the_work]
     if leaks:
         quoted = ", ".join(repr(leak) for leak in leaks)
         reasons.append(f"provenance_leak: {quoted} reveals the narration was read from a book")
@@ -204,7 +212,31 @@ def narration_gates(
     if framed:
         quoted = ", ".join(repr(verb) for verb in framed)
         reasons.append(f"framing: {quoted} frames the listener; a beat only tells")
+    stray = gates.stray_characters(text)
+    if stray:
+        quoted = ", ".join(repr(mark) for mark in stray)
+        reasons.append(f"stray: {quoted} cannot be read aloud; say it in plain sentences")
     return reasons
+
+
+def copied_runs(text: str, spans: Sequence[str]) -> list[dict[str, Any]]:
+    """Every phrase of `text` that copies one of `spans` (`model.lift_runs` at
+    NARRATION_LIFT_GATE_RUN words), each once."""
+    found: dict[str, dict[str, Any]] = {}
+    for span in spans:
+        for run in model.lift_runs(text, span, NARRATION_LIFT_GATE_RUN, context=spans):
+            found.setdefault(run["text"], run)
+    return list(found.values())
+
+
+def book_phrases(claims: Sequence[JudgedClaim], passages: Sequence[str]) -> list[str]:
+    """The phrases of the claims' own texts that are the book's words: shown to the
+    writer before it writes, since a narration that reuses one is refused."""
+    phrases: dict[str, None] = {}
+    for claim in claims:
+        for run in copied_runs(claim.draft.text, passages):
+            phrases.setdefault(run["text"], None)
+    return list(phrases)
 
 
 Emit = Callable[[str, dict], None]
@@ -220,17 +252,22 @@ def emitter(events: llm.EventSink | None) -> Emit:
 
 
 def hold(
-    emit: Emit, story: Story, phase: str, reason: str, cause: BaseException | None = None
+    emit: Emit, story: Story, phase: str, reason: str, cause: BaseException | None = None,
+    failed_on: Sequence[str] = (),
 ) -> NoReturn:
     """Emit `beat_held` and raise `BeatHeld` for `phase`."""
     emit("beat_held", {"story_slug": story.story_slug, "phase": phase, "reason": reason})
-    raise BeatHeld(story.story_slug, phase, reason) from cause
+    raise BeatHeld(story.story_slug, phase, reason, failed_on) from cause
 
 
-def ask_author(
-    emit: Emit, story: Story, client: llm.ModelClient, prompt: str, *, phase: str = "P4"
-) -> tuple[str, str]:
-    """One sync P4 call; returns (narration text, response model id).
+Answer = TypeVar("Answer")
+
+
+def _ask(
+    emit: Emit, story: Story, client: llm.ModelClient, prompt: str, schema: dict,
+    parse: Callable[[str], Answer | None], phase: str,
+) -> tuple[Answer, str]:
+    """One sync call to the author; returns (parsed answer, response model id).
 
     The same failure contract as decompose()/group(): an
     `llm.EmptyCompletion`/`llm.TruncatedCompletion`, or a raw
@@ -242,7 +279,7 @@ def ask_author(
     """
     try:
         completion = client.complete(
-            "author", prompt, prompts.P4_NARRATION_SCHEMA, phase="P4", max_tokens=P4_MAX_TOKENS
+            "author", prompt, schema, phase="P4", max_tokens=P4_MAX_TOKENS
         )
     except (llm.EmptyCompletion, llm.TruncatedCompletion) as exc:
         hold(emit, story, phase, f"transport: {exc}", exc)
@@ -250,21 +287,87 @@ def ask_author(
         raise
     except ValueError as exc:
         hold(emit, story, phase, f"transport: {exc}", exc)
-    text = parse_narration(completion.text)
-    if text is None:
+    answer = parse(completion.text)
+    if answer is None:
         hold(
             emit,
             story,
             phase,
             "schema: the author's answer was not valid JSON matching the P4 narration schema",
         )
-    return text, completion.model_id
+    return answer, completion.model_id
+
+
+def ask_author(
+    emit: Emit, story: Story, client: llm.ModelClient, prompt: str, *, phase: str = "P4"
+) -> tuple[str, str]:
+    """The author's whole narration for `prompt`; returns (text, response model id)."""
+    return _ask(emit, story, client, prompt, prompts.P4_NARRATION_SCHEMA, parse_narration, phase)
+
+
+#: How often the author is asked again for only the sentences that copy.
+REWORD_TRIES: int = 2
+
+
+def only_copying(reasons: Sequence[str]) -> bool:
+    """Whether copying is all that `narration_gates` found wrong."""
+    return bool(reasons) and all(reason.startswith("lift:") for reason in reasons)
+
+
+def reword_copied(
+    emit: Emit, story: Story, client: llm.ModelClient, text: str,
+    claims: Sequence[JudgedClaim], spans: Sequence[str], publishers: Sequence[str],
+    *, phase: str = "P4",
+) -> tuple[str, list[str]]:
+    """`text` with the sentences that copy `spans` written again by the author and every
+    other sentence as it was; returns it with what the gate still finds wrong."""
+    texts = claim_texts(claims)
+    reasons = narration_gates(text, spans, publishers, texts)
+    for _ in range(REWORD_TRIES):
+        if not only_copying(reasons):
+            break
+        runs = copied_runs(text, spans)
+        # By overlap: a run can end one sentence and open the next.
+        copied = [
+            ((begin, end), [
+                run["text"] for run in runs
+                if any(b < end and begin < e for b, e in run["sentences"])
+            ])
+            for begin, end in model.sentence_bounds(text)
+        ]
+        copied = [(bounds, phrases) for bounds, phrases in copied if phrases]
+        rewrites, _model = _ask(
+            emit, story, client,
+            prompts.render_reword(
+                story.place, story.title, told_lines(claims), text,
+                [(text[begin:end].strip(), phrases) for (begin, end), phrases in copied],
+            ),
+            prompts.REWORD_SCHEMA,
+            lambda raw, wanted=len(copied): _parse_rewrites(raw, wanted), phase,
+        )
+        for ((begin, end), _phrases), rewrite in reversed(list(zip(copied, rewrites, strict=True))):
+            text = f"{text[:begin]}{rewrite.strip()} {text[end:]}".strip()
+        emit("sentences_reworded", {
+            "story_slug": story.story_slug, "sentences": [r.strip() for r in rewrites],
+        })
+        reasons = narration_gates(text, spans, publishers, texts)
+    return text, reasons
+
+
+def _parse_rewrites(raw: str, wanted: int) -> list[str] | None:
+    """The author's rewritten sentences, or None unless there is one for each asked."""
+    parsed = extract_json_object(raw)
+    rewrites = parsed.get("sentences") if isinstance(parsed, dict) else None
+    if not isinstance(rewrites, list) or len(rewrites) != wanted:
+        return None
+    if not all(isinstance(rewrite, str) and rewrite.strip() for rewrite in rewrites):
+        return None
+    return [_decoded(rewrite) for rewrite in rewrites]
 
 
 def draft_from(text: str, claims: Sequence[JudgedClaim], author_model: str) -> NarrationDraft:
-    """A NarrationDraft over `text`, hashed over the claims' narration lines
-    (`resolved_claim_texts`: each text with its judgments, ADR-0004)."""
-    texts = resolved_claim_texts(claims)
+    """A NarrationDraft over `text`, hashed over the claims' texts."""
+    texts = claim_texts(claims)
     return NarrationDraft(
         text=text,
         claims_hash=model.claims_hash([{"text": t, "status": "resolved"} for t in texts]),
@@ -291,13 +394,15 @@ def narrate(
     them the gate falls back to the spans.
     """
     emit = emitter(events)
-    texts = resolved_claim_texts(claims)
+    texts = claim_texts(claims)
     spans = list(passages) if passages else claim_spans(claims)
+    phrases = book_phrases(claims, spans)
 
     text, author_model = ask_author(
-        emit, story, client, prompts.render_narrate(story.place, story.title, texts)
+        emit, story, client,
+        prompts.render_narrate(story.place, story.title, told_lines(claims), phrases),
     )
-    reasons = narration_gates(text, spans, publishers)
+    reasons = narration_gates(text, spans, publishers, texts)
     if not reasons:
         return draft_from(text, claims, author_model)
     emit(
@@ -309,13 +414,21 @@ def narrate(
         emit,
         story,
         client,
-        prompts.render_narrate_redo(story.place, story.title, texts, text, reasons),
+        prompts.render_narrate_redo(
+            story.place, story.title, told_lines(claims), text, reasons, phrases
+        ),
     )
-    reasons = narration_gates(text, spans, publishers)
+    reasons = narration_gates(text, spans, publishers, texts)
     if not reasons:
         return draft_from(text, claims, author_model)
     emit(
         "narration_refused",
         {"story_slug": story.story_slug, "attempt": 2, "reasons": list(reasons)},
     )
-    hold(emit, story, "P4", "; ".join(reasons))
+    text, reasons = reword_copied(emit, story, client, text, claims, spans, publishers)
+    if not reasons:
+        return draft_from(text, claims, author_model)
+    hold(
+        emit, story, "P4", "; ".join(reasons),
+        failed_on=[run["text"] for run in copied_runs(text, spans)],
+    )

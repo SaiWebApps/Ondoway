@@ -7,7 +7,8 @@ settings live in ``src/models.json`` (under ``src/`` so the production image shi
 * ``prices_checked`` — the date the listed prices were last checked against the
   providers' price lists;
 * ``providers`` — pricing rules a provider applies to every model it serves, such as
-  the multipliers on the input price for writing and reading cached input;
+  the multipliers on the input price for writing and reading cached input, and the price
+  of one web search;
 * ``models`` — each exact model id: its provider, its list price per million tokens,
   a price per minute of audio for a speech model, a speech model's default voice and
   voice settings, and an optional output-ceiling multiplier for models that spend
@@ -153,6 +154,17 @@ def cache_multipliers(model_id: str) -> tuple[float, float]:
     return float(rules["cache_write_multiplier"]), float(rules["cache_read_multiplier"])
 
 
+def price_per_web_search(model_id: str) -> float:
+    """What one web search costs in US dollars when a model's provider runs it."""
+    provider = str(_model(model_id)["provider"])
+    rules = _registry().providers.get(provider, {})
+    if "usd_per_web_search" not in rules:
+        raise KeyError(
+            f"provider {provider!r} carries no web search price in {_REGISTRY_PATH.name}"
+        )
+    return float(rules["usd_per_web_search"])
+
+
 def prices_checked() -> str:
     """The date the listed prices were last checked, as YYYY-MM-DD."""
     return _registry().prices_checked
@@ -173,6 +185,7 @@ __all__ = [
     "output_ceiling_multiplier",
     "price_per_audio_minute",
     "price_per_mtok",
+    "price_per_web_search",
     "prices_checked",
     "voice_settings",
 ]

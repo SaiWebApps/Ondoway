@@ -42,7 +42,8 @@ def main(argv: list[str] | None = None) -> int:
         label = "PRACTICAL" if is_practical else "STORY"
         claims = [c["text"] for c in beat.get("claims") or [] if c.get("status") == "resolved"]
         told = judge_narration.sentences(beat["narration"]["text"])
-        verdict = "refuses" if gates.place_address_sentences(told, claims) else "keeps"
+        refused = gates.place_address_sentences(told, claims, beat["poi_name"])
+        verdict = "refuses" if refused else "keeps"
         print(f"{label} {beat.get('story_slug')}: {' | '.join(found)} p5={verdict}")
     print(
         f"beats={len(beats)} story_with_address={story} practicalities_with_address={practical}"

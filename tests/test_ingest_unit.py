@@ -162,3 +162,33 @@ def test_no_live_client_in_this_file():
                 assert forbidden_env_var not in sub.value, (
                     "this file must never read ANTHROPIC_API_KEY"
                 )
+
+
+def _long_unit(words: int) -> unit_mod.Unit:
+    sentences = [f"Café number {n} opened on the corner in its own good time." for n in
+                 range(words // 12)]
+    return unit_mod.Unit(city="new_york", source_id="book", chunk="ch1", as_of=2002,
+                         rights_basis="owned_copy", text="\n".join(sentences))
+
+
+def test_a_long_chapter_is_cut_into_parts_that_lose_nothing():
+    whole = _long_unit(11_000)
+    parts = unit_mod.split_unit(whole)
+    assert len(parts) == 3
+    assert "".join(part.text for part in parts) == whole.text
+    assert all(len(p.text.split()) <= unit_mod.PART_WORDS_MAX for p in parts)
+    assert all(part.text.rstrip().endswith("time.") for part in parts)
+    assert [part.key for part in parts] == [f"book-ch1-part-{n}" for n in (1, 2, 3)]
+
+
+def test_a_part_points_into_the_whole_chapter():
+    whole = _long_unit(11_000)
+    last = unit_mod.split_unit(whole)[-1]
+    span = last.text.strip().splitlines()[-1]
+    assert last.source(span).recover(whole.text) == span
+
+
+def test_a_chapter_that_fits_stays_whole():
+    whole = _long_unit(4_000)
+    assert unit_mod.split_unit(whole) == [whole]
+    assert whole.key == "book-ch1"

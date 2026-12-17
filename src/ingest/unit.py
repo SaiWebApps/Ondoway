@@ -33,6 +33,10 @@ from src.ingest import gates, model
 _VALID_CUSTOM_ID_ATTEMPTS = (1, 2)
 _CUSTOM_ID_KEY_CAP = 60
 
+#: The most words one unit holds. The claims of a longer chapter do not fit in one answer,
+#: and every claim check reads the whole unit again.
+PART_WORDS_MAX: int = 4_200
+
 
 class Unit(BaseModel):
     """One chunk of one source, ready for a decompose/group phase call."""
@@ -46,6 +50,10 @@ class Unit(BaseModel):
     as_of: int | str
     rights_basis: Literal[*model.RIGHTS_BASIS_VALUES]
     path: Path | None = None
+    #: Which part of its chapter this is, from 1; 0 for a whole chapter.
+    part: int = 0
+    #: Where `text` starts in the chapter, in UTF-8 bytes.
+    start_byte: int = 0
 
     @model_validator(mode="after")
     def _as_of_and_rights_basis_match_a_real_source(self) -> Unit:
@@ -61,8 +69,9 @@ class Unit(BaseModel):
 
     @property
     def key(self) -> str:
-        """The unit's stable identity: slug(source_id-chunk)."""
-        return model.slug(f"{self.source_id}-{self.chunk}")
+        """The unit's stable identity: slug(source_id-chunk), and its part."""
+        key = model.slug(f"{self.source_id}-{self.chunk}")
+        return f"{key}-part-{self.part}" if self.part else key
 
     def custom_id(self, attempt: int) -> str:
         """The Batch API custom_id for one attempt (1 = first ask, 2 = re-ask).
@@ -83,7 +92,7 @@ class Unit(BaseModel):
         the unit's raw text (`gates.locate_raw_span`) to mint the pointer, and
         the span stored is the located passage whitespace-normalized, so it
         matches what `recover()` yields through the pointer. The verbatim text
-        is kept in-process only — `run.beat_record` strips it from the
+        is kept in-process only — `write.beat_record` strips it from the
         committed record, which carries just the pointer.
 
         A span that cannot be located — a restate that wrote literal escapes or
@@ -101,7 +110,8 @@ class Unit(BaseModel):
                 as_of=self.as_of,
                 rights_basis=self.rights_basis,
             )
-        byte_span, sha = model.span_pointer(self.text, raw[0], raw[1])
+        (begin, end), sha = model.span_pointer(self.text, raw[0], raw[1])
+        byte_span = (self.start_byte + begin, self.start_byte + end)
         return model.Source(
             source_id=self.source_id,
             chunk=self.chunk,
@@ -140,3 +150,28 @@ def load_unit(
         rights_basis=rights_basis,
         path=path,
     )
+
+
+def split_unit(unit: Unit) -> list[Unit]:
+    """`unit`, or its parts when it holds more than `PART_WORDS_MAX` words: as few as fit,
+    of about equal length, each ending where a sentence does. The parts' texts joined are
+    the unit's, and their spans point into the chapter."""
+    words = len(unit.text.split())
+    count = -(-words // PART_WORDS_MAX)
+    if count < 2:
+        return [unit]
+    sentences = model.sentence_bounds(unit.text)
+    parts, begin = [], 0
+    for _start, end in sentences:
+        enough = len(unit.text[begin:end].split()) >= words / count
+        if enough and len(parts) < count - 1:
+            parts.append((begin, end))
+            begin = end
+    parts.append((begin, len(unit.text)))
+    return [
+        unit.model_copy(update={
+            "text": unit.text[start:end], "part": number,
+            "start_byte": len(unit.text[:start].encode("utf-8")),
+        })
+        for number, (start, end) in enumerate(parts, 1)
+    ]

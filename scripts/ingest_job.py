@@ -1,36 +1,29 @@
-"""One headless ingest job — `make ingest-job CITY= CHUNK_DIR= [ARGS=]`.
+"""One headless ingest job: `make ingest-job` (a book's facts), `make ingest-stories` (a
+city's stories from the facts of finished book jobs) or `make ingest-repair` (some stories of
+a finished stories job, written again).
 
-Docs/ingestion/rebuild-spec.md §8 slice 9 runs the first REAL jobs (the
-Lonely Planet Upper East Side chunk, then the Frommer's one so the merge
-fires on the Guggenheim). Owner rulings 2026-09-12: the job launches
-through this target and nothing else; the live client takes its key from
-the Render environment `make` fetches (`render-key`), never from a hand
-export. A job writes into a gitignored `data-ingest/` root beside `data/`
-by default, so a trial never touches the city's real story file; the
-engine's stories land in `{root}/{city}/beats.json` in the format every tool
-reads, with their full records in `claims.json` beside it.
+All print the estimate and stop unless `--yes`. A job writes into a gitignored
+`data-ingest/` root beside `data/` by default, so a trial never touches the city's real
+story file; the live client takes its key from the environment `make` fetches.
 
     make ingest-job CITY=new_york \\
         CHUNK_DIR=Books/new_york/lonely-planet-new-york-city \\
         ARGS="--chunk chunk-07-upper-east-side --as-of 2023"        # estimate, STOP
     ... ARGS="--chunk chunk-07-upper-east-side --as-of 2023 --yes"  # spend
+    make ingest-stories CITY=new_york JOBS="<job id> <job id>" [ARGS=--yes]
+    make ingest-repair CITY=new_york JOB=<stories job id> STORIES=<file> [ARGS=--yes]
 
-The estimate is printed and the run refused unless `--yes` (the same
-shape as `make ingest-calibrate-live`). The whole job log is written to
-`{data_root}/{city}/jobs/{job_id}.jsonl` — the store is process-local —
-and a measurement summary closes the run: the P6 hold rate with every
-`beat_held` reason, the leak gate's drops, and the attempt-one refusals
-(the precision side of P3).
+A book's job ends with its checked facts. The stories job matches the facts of every
+named book at each place, then writes, checks and commits each story once; its stories
+land in `{root}/{city}/beats.json` in the format every tool reads, with their full
+records in `claims.json` beside it.
 
-Each phase's output is also written to `{data_root}/{city}/jobs/{job_id}/`
-as it lands, so a job that dies continues from its last finished phase:
-
-    make ingest-job CITY=new_york CHUNK_DIR=<the job's chunk dir> \\
-        ARGS="--resume <job_id> --yes"
-
-A resume is refused, before any call, for an unknown or already committed
-job, a gap in its phase files, changed chunk text, a city story file or fact
-list changed since the job started, or a flag that contradicts the job.
+The whole job log is written to `{data_root}/{city}/jobs/{job_id}.jsonl` and each phase's
+output to `{data_root}/{city}/jobs/{job_id}/` as it lands, so a job that dies continues
+from its last finished phase with `--resume <job_id> --yes`. A resume is refused, before
+any call, for an unknown or finished job, a gap in its phase files, changed chapter text
+or facts, city files changed since a stories job started, or a flag that contradicts the
+job.
 """
 
 from __future__ import annotations
@@ -39,16 +32,16 @@ import argparse
 import hashlib
 import json
 import os
-import re
 import shutil
 import sys
 from collections import Counter
+from collections.abc import Callable
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
-from src.ingest import city_files, jobs, llm, model, run
+from src.ingest import city_files, jobs, llm, lookups, pricing, repair, run, stage, write
 
 
 def ensure_root(data_root: Path, repo_data: Path, city: str) -> dict[str, Path]:
@@ -74,8 +67,8 @@ def _sha256(data: bytes | str) -> str:
 
 def _city_sha256(city_dir: Path) -> str:
     """One hash over the city's story file and the engine's fact list, as
-    they stand: a saved P6 holds the engine's whole state, so a resume must
-    find both exactly as the job started."""
+    they stand: a stories job replaces what is there, so a resume must find both
+    exactly as the job started."""
     parts = [
         (Path(city_dir) / name).read_bytes() if (Path(city_dir) / name).is_file() else b""
         for name in (city_files.BEATS_FILE, city_files.FACTS_FILE)
@@ -83,13 +76,17 @@ def _city_sha256(city_dir: Path) -> str:
     return _sha256(b"\0".join(parts))
 
 
-def _write_json_atomic(path: Path, payload: object) -> None:
+def _write_text_atomic(path: Path, text: str) -> None:
     """Write to a temporary name and rename, so a crash never leaves a
-    half-written phase file that a resume would trust."""
+    half-written file that a resume would trust."""
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(path.name + ".tmp")
-    tmp.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+    tmp.write_text(text, encoding="utf-8")
     tmp.replace(path)
+
+
+def _write_json_atomic(path: Path, payload: object) -> None:
+    _write_text_atomic(path, json.dumps(payload, ensure_ascii=False))
 
 
 def _print_event(kind: str, payload: dict) -> None:
@@ -113,28 +110,25 @@ def client_event_sink(store: jobs.IngestJobStore, holder: dict[str, str]):
     return sink
 
 
-def _first_pass_usd(estimate: llm.CostEstimate) -> float:
-    """The rows that are each phase's FIRST ask: the projected spend when
-    nothing is refused. The whole plan is the projection with every re-ask;
-    `run.cap_bound_usd` bounds every planned call, but not ADR-0005's
-    re-narration of held stories (one P4 and P5 each), which only the
-    metered actual shows."""
-    return sum(row.usd for row, first in zip(estimate.rows, run.FIRST_PASS, strict=True) if first)
-
-
-def _print_estimate(estimate: llm.CostEstimate) -> None:
-    print(f"estimated spend: ${estimate.total_usd:.4f} (a projection: every row at its expected "
-          f"output; prices of {estimate.prices_cached_on}; {estimate.units} unit(s))")
-    print(f"first-pass (no re-asks): ${_first_pass_usd(estimate):.4f}")
-    print(f"expected (re-asks at measured rates): ${run.expected_usd(estimate):.4f}")
-    print(f"cap-bound (every row at its max_tokens): ${run.cap_bound_usd(estimate):.4f}")
-    for row in estimate.rows:
+def _print_estimate(estimate: llm.CostEstimate, plan: tuple[pricing.PlanRow, ...]) -> None:
+    figures = pricing.spend(plan, estimate)
+    print(f"estimated spend: ${figures['projected']:.4f} (a projection: every row at its "
+          f"expected output, every re-ask fired; prices of {estimate.prices_cached_on}; "
+          f"{estimate.units} unit(s))")
+    print(f"first-pass (no re-asks): ${figures['first_pass']:.4f}")
+    print(f"expected (re-asks at measured rates): ${figures['expected']:.4f}")
+    print(f"cap-bound (every row at its max_tokens): ${figures['cap_bound']:.4f}")
+    for row in estimate.rows[: len(plan)]:
         per_call = row.input_tokens // row.calls if row.calls else 0
         print(
-            f"  {row.phase:<3} {row.role:<16} {row.model_id:<28} calls={row.calls:<4} "
+            f"  {row.phase:<5} {row.role:<16} {row.model_id:<28} calls={row.calls:<4} "
             f"in={row.input_tokens:<8} in/call={per_call:<6} out={row.output_tokens:<7} "
             f"${row.usd:.4f}"
         )
+
+
+#: The kinds of job that write a city's stories.
+CITY_JOBS: tuple[str, ...] = ("facts", "repair")
 
 
 class SpendCeilingReached(Exception):  # noqa: N818 — named for what it reports
@@ -149,14 +143,22 @@ class _CountingClient:
     completions report, priced at the same table the estimate used. The
     protocol methods are forwarded; everything else too."""
 
-    def __init__(self, inner: llm.ModelClient, max_usd: float | None = None) -> None:
+    def __init__(
+        self, inner: llm.ModelClient, max_usd: float | None = None, *,
+        already: float = 0.0, on_spend: Callable[[float], None] | None = None,
+    ) -> None:
         self._inner = inner
         #: The hard ceiling (`--max-usd`): once metered spend reaches it, every new
         #: call is refused, so a run overshoots by at most the call already made.
         self.max_usd = max_usd
+        #: What earlier runs of the job spent: the ceiling is for the whole job.
+        self.already = already
+        self._on_spend = on_spend
         self.calls: dict[str, int] = {}
         self.usd: float = 0.0
         self.tokens: dict[str, int] = {"input": 0, "output": 0}
+        #: Web searches the look-ups ran, each billed in full.
+        self.searches: int = 0
         #: Per phase, so the sync phases (never recoverable from a batch) are measured too.
         self.phase_tokens: dict[str, dict[str, int]] = {}
         #: Calls the client raised on (truncated, empty, transport): billed,
@@ -176,7 +178,7 @@ class _CountingClient:
 
     def _meter_unsafe(self, phase: str, role: str, completion) -> None:
         usage = getattr(completion, "usage", None)
-        if usage is None:  # a BatchFailure carries no usage
+        if usage is None:  # a request that never got an answer
             return
         # Priced by the ROLE's configured model (the estimate's key); the
         # response reports a dated id the price table does not carry.
@@ -187,7 +189,12 @@ class _CountingClient:
         usd = (in_tokens / 1_000_000) * price_in + (usage.output_tokens / 1_000_000) * price_out
         if phase in llm.BATCH_PHASES:
             usd *= llm.BATCH_DISCOUNT
+        searches = getattr(usage, "web_searches", 0)
+        usd += searches * llm.WEB_SEARCH_USD
+        self.searches += searches
         self.usd += usd
+        if self._on_spend is not None:
+            self._on_spend(self.already + self.usd)
         self.tokens["input"] += in_tokens
         self.tokens["output"] += usage.output_tokens
         per_phase = self.phase_tokens.setdefault(phase, {"in": 0, "out": 0})
@@ -195,9 +202,10 @@ class _CountingClient:
         per_phase["out"] += usage.output_tokens
 
     def _refuse_past_ceiling(self, phase: str) -> None:
-        if self.max_usd is not None and self.usd >= self.max_usd:
+        spent = self.already + self.usd
+        if self.max_usd is not None and spent >= self.max_usd:
             raise SpendCeilingReached(
-                f"spend ceiling reached: ${self.usd:.2f} metered of the ${self.max_usd:.2f} "
+                f"spend ceiling reached: ${spent:.2f} metered of the ${self.max_usd:.2f} "
                 f"--max-usd; no {phase} call made (resume the job to continue)"
             )
 
@@ -241,14 +249,17 @@ class _CountingClient:
                 self.unmetered[phase] = self.unmetered.get(phase, 0) + len(prompts)
 
 
-def _spend_lines(estimate: llm.CostEstimate, meter: _CountingClient) -> list[str]:
+def _spend_lines(
+    estimate: llm.CostEstimate, plan: tuple[pricing.PlanRow, ...], meter: _CountingClient
+) -> list[str]:
     """Projection, first-pass and cap-bound beside what the run actually made."""
-    first_pass = _first_pass_usd(estimate)
+    figures = pricing.spend(plan, estimate)
     est_calls: dict[str, int] = {}
-    for row in estimate.rows:
+    for row in estimate.rows[: len(plan)]:
         est_calls[row.phase] = est_calls.get(row.phase, 0) + row.calls
     phases = sorted(set(est_calls) | set(meter.calls))
-    ratio = f"{meter.usd / estimate.total_usd:.2f}" if estimate.total_usd else "n/a"
+    ratio = f"{meter.usd / figures['projected']:.2f}" if figures["projected"] else "n/a"
+
     def per_call(phase: str) -> str:
         made = meter.calls.get(phase, 0)
         toks = meter.phase_tokens.get(phase)
@@ -257,11 +268,13 @@ def _spend_lines(estimate: llm.CostEstimate, meter: _CountingClient) -> list[str
         return f" in/call={toks['in'] // made} out/call={toks['out'] // made}"
 
     return [
-        f"spend: projected=${estimate.total_usd:.4f} first_pass=${first_pass:.4f} "
-        f"expected=${run.expected_usd(estimate):.4f} "
-        f"cap_bound=${run.cap_bound_usd(estimate):.4f} "
+        f"spend: projected=${figures['projected']:.4f} "
+        f"first_pass=${figures['first_pass']:.4f} "
+        f"expected=${figures['expected']:.4f} "
+        f"cap_bound=${figures['cap_bound']:.4f} "
         f"actual=${meter.usd:.4f} actual/projected={ratio} "
-        f"tokens_in={meter.tokens['input']} tokens_out={meter.tokens['output']}"
+        f"tokens_in={meter.tokens['input']} tokens_out={meter.tokens['output']} "
+        f"web_searches={meter.searches}"
         + (
             f" unmetered_calls={sum(meter.unmetered.values())} (billed, usage unknown: "
             "actual is a LOWER BOUND)"
@@ -315,12 +328,20 @@ class _PrintingStore(jobs.IngestJobStore):
         if phase not in jobs.PHASES:
             raise ValueError(f"unknown phase {phase!r}")
         _write_json_atomic(self.job_dir(job_id) / f"{phase}.json", output)
+        self._partial_file(job_id, phase).unlink(missing_ok=True)
         super().set_phase(job_id, phase, output)
 
-    def write_job_file(self, job: jobs.IngestJob, units, beats_path: Path) -> None:
-        """What a resume needs to rebuild the job and to refuse a changed
-        world: the job's own fields, each source chunk's text hash, and the
-        city files' hash when the job started."""
+    def _partial_file(self, job_id: str, phase: str) -> Path:
+        return self.job_dir(job_id) / "partial" / f"{phase}.json"
+
+    def set_partial(self, job_id: str, phase: str, output: dict) -> None:
+        _write_json_atomic(self._partial_file(job_id, phase), output)
+        super().set_partial(job_id, phase, output)
+
+    def write_job_file(self, job: jobs.IngestJob, inputs: dict[str, str], city_dir: Path) -> None:
+        """What a resume needs to rebuild the job and to refuse a changed world: the
+        job's own fields, the hash of everything it reads (`job_inputs`), and the city
+        files' hash when it started."""
         _write_json_atomic(
             self.job_dir(job.id) / "job.json",
             {
@@ -330,8 +351,8 @@ class _PrintingStore(jobs.IngestJobStore):
                 "as_of": job.as_of,
                 "rights_basis": job.rights_basis,
                 "created_at": job.created_at,
-                "chunk_sha256": {u.chunk: _sha256(u.text) for u in units},
-                "city_files_sha256": _city_sha256(Path(beats_path).parent),
+                "inputs_sha256": inputs,
+                "city_files_sha256": _city_sha256(city_dir),
             },
         )
 
@@ -349,6 +370,10 @@ class _PrintingStore(jobs.IngestJobStore):
             phase_file = job_dir / f"{phase}.json"
             if phase_file.is_file():
                 job.phases[phase] = json.loads(phase_file.read_text(encoding="utf-8"))
+            elif self._partial_file(job_id, phase).is_file():
+                job.partial[phase] = json.loads(
+                    self._partial_file(job_id, phase).read_text(encoding="utf-8")
+                )
         log = self.log_path(job_id)
         if log.is_file():
             job.events = [
@@ -359,6 +384,14 @@ class _PrintingStore(jobs.IngestJobStore):
         with self._lock:
             self._jobs[job.id] = job
         return job, meta
+
+    def spent(self, job_id: str) -> float:
+        """What every run of the job so far has spent."""
+        path = self.job_dir(job_id) / "spend.json"
+        return json.loads(path.read_text(encoding="utf-8"))["usd"] if path.is_file() else 0.0
+
+    def set_spent(self, job_id: str, usd: float) -> None:
+        _write_json_atomic(self.job_dir(job_id) / "spend.json", {"usd": usd})
 
     def held_path(self, job_id: str) -> Path:
         return self.log_dir.parent / "held" / f"{job_id}.jsonl"
@@ -379,165 +412,119 @@ class _PrintingStore(jobs.IngestJobStore):
             print(f"queued {item.kind} {item.story_slug} -> {path}")
         return item
 
-
-#: The rule a left-out story's last hold names, from its reason's first word.
-_RULE_OF_REASON: tuple[tuple[str, str], ...] = (
-    ("lift", "lift"),
-    ("NARRATION_LIFT", "lift"),
-    ("not_entailed", "narration_check"),
-    ("ARC_TOO_FEW_CLAIMS", "arc_minimum"),
-    ("judge and signature disagree", "merge_hold"),
-    ("transport", "transport"),
-    ("schema", "transport"),
-    ("provenance_leak", "book_mention"),
-)
-
-
-def _rule(reason: str) -> str:
-    text = re.sub(r"^(?:P\d\s+|gate:\s*)", "", reason.strip())
-    for prefix, rule in _RULE_OF_REASON:
-        if text.startswith(prefix):
-            return rule
-    return text.split(":", 1)[0].split(" ", 1)[0] or "unknown"
+    def withdraw(self, job_id: str, from_phase: str):
+        """Withdraw in memory and in the held file: a resumed process holds none of
+        the earlier process's items in memory, only the file."""
+        gone = super().withdraw(job_id, from_phase)
+        path = self.held_path(job_id)
+        if path.is_file():
+            kept = [
+                line for line in path.read_text(encoding="utf-8").splitlines()
+                if line.strip()
+                and not jobs.withdrawn_by(
+                    (item := json.loads(line))["job_id"], item.get("phase"), job_id, from_phase
+                )
+            ]
+            _write_text_atomic(path, "".join(f"{line}\n" for line in kept))
+        return gone
 
 
-def story_fates(snap: jobs.IngestJob, events: list[tuple[str, dict]]) -> list[str]:
-    """What became of every story P2 produced (owner, 2026-10-01: rules must not kill good
-    stories unseen): written (and how many of those are held), folded into a beat the
-    corpus already had, or left out — each left-out story with the rule its last hold
-    names. Written = a beat the job made new (P6 `new`) that is in the final file. Each
-    produced story claims ONE such beat id — its own `city/place/slug`, else the
-    `-2`, `-3` ... the job gives a second same-slug story at a place (`run._free_slug`) — so
-    two stories never share a fate, and the fates always add up to `produced`."""
-    # P3's story list is the final one (an omission re-ask adds stories P2 never had).
-    source = snap.phases.get("P3") if (snap.phases.get("P3") or {}).get("stories") else None
-    source = source or snap.phases.get("P2") or {}
-    stories = [s for listed in (source.get("stories") or {}).values() for s in listed]
-    if not stories:
-        return []
-    # A story P3 left with no surviving claim never reaches P4: its claims were refused,
-    # possibly in an earlier run of the job (a replay resumes after P3, so no event).
-    no_claims = {
-        slug
-        for unit in ((snap.phases.get("P3") or {}).get("judged") or {}).values()
-        for slug, judged in unit.items()
-        if not judged
-    }
-    beats_path = (snap.phases.get("P7") or {}).get("beats_path")
-    records = city_files.load(Path(beats_path).parent).engine_records if beats_path else []
-    by_id = {r.get("beat_id"): r for r in records}
-    available = {
-        bid for bid in (snap.phases.get("P6") or {}).get("new") or [] if bid in by_id
-    }
+def story_fate_rows(snap: jobs.IngestJob) -> list[dict]:
+    """What became of every story the books gave a stories job, one row per story:
+    `key`, `story_slug`, `place`, `title`, `facts`, and `fate`: `written`, `waiting` (written,
+    held for a person), `joined` another story, `told_elsewhere` (another story tells
+    every fact it had) or `left_out`, with the `rule` and `reason`; `beat_id` when it was
+    written. Rules must not kill good stories unseen, so the fates always add up to the
+    stories produced."""
+    matched, committed = snap.phases.get("MATCH") or {}, snap.phases.get("P7") or {}
+    written, waiting = committed.get("written") or {}, set(committed.get("waiting") or [])
+    settled = {row["key"]: row for row in matched.get("settled") or []}
+    for event in snap.events:
+        if event.message == "story_left_out":
+            settled[event.data["key"]] = {"event": event.message, **event.data}
+    settled = {k: row for k, row in settled.items() if row["event"] != "story_stands_alone"}
+    fate_of = {"story_joined": "joined", "story_told_elsewhere": "told_elsewhere",
+               "story_left_out": "left_out"}
+    rows = []
+    for story in matched.get("produced") or []:
+        key = story["key"]
+        row = {**story, "fate": "unfinished", "beat_id": written.get(key), "rule": None,
+               "reason": None}
+        if key in written:
+            row["fate"] = "waiting" if key in waiting else "written"
+        elif key in settled:
+            end = settled[key]
+            row.update(fate=fate_of[end["event"]], rule=end.get("rule"),
+                       reason=end.get("reason"))
+            if row["fate"] == "joined":
+                row["reason"] = f"joined {end['into']}"
+        rows.append(row)
+    # A story that joined one that was then left out is not told either.
+    gone = {(row["place"], row["story_slug"]) for row in rows if row["fate"] == "left_out"}
+    for row in rows:
+        if row["fate"] == "joined" and (row["place"], settled[row["key"]]["into"]) in gone:
+            row.update(fate="left_out", rule="joined_left_out")
+    return rows
 
-    def beat_id(story: dict, n: int) -> str:
-        suffix = "" if n == 1 else f"-{n}"
-        return f"{snap.city}/{model.slug(story.get('place', ''))}/{story.get('story_slug')}{suffix}"
 
-    # Exact ids first, so a story whose own slug ends in "-2" keeps its beat.
-    taken: dict[int, str] = {}
-    for index, story in enumerate(stories):
-        if beat_id(story, 1) in available:
-            taken[index] = beat_id(story, 1)
-            available.discard(taken[index])
-    for index, story in enumerate(stories):
-        if index in taken:
-            continue
-        for n in range(2, 100):
-            if beat_id(story, n) in available:
-                taken[index] = beat_id(story, n)
-                available.discard(taken[index])
-                break
-    written = {
-        index: bool((by_id[bid].get("review") or {}).get("held")) for index, bid in taken.items()
-    }
-    absorbed = {d.get("story_slug") for m, d in events if m == "merge_absorbed"}
-    last_reason: dict[str, str] = {}
-    for message, data in events:
-        if message == "beat_held":
-            last_reason[data.get("story_slug", "")] = str(data.get("reason", ""))
-        elif message == "commit_held":
-            slug = str(data.get("beat_id", "")).rsplit("/", 1)[-1]
-            last_reason[slug] = "; ".join(data.get("errors") or [])
-        elif message == "hold_default" and data.get("applied") == "left_out":
-            last_reason.setdefault(data.get("story_slug", ""), str(data.get("why", "")))
-    left_out: list[tuple[str, str, str]] = []
-    folded = 0
-    for index, story in enumerate(stories):
-        slug = story.get("story_slug", "")
-        if index in written:
-            continue
-        if slug in absorbed:
-            folded += 1
-            continue
-        if slug in no_claims and slug not in last_reason:
-            left_out.append(
-                ("claim_check", slug, "every claim refused at the claim check (P3)")
-            )
-            continue
-        reason = last_reason.get(slug, "")
-        left_out.append((_rule(reason) if reason else "unknown", slug, reason))
-    by_rule = Counter(rule for rule, _slug, _reason in left_out)
-    held = sum(written.values())
-    accounted = len(written) + folded + len(left_out)
+def _book_summary(snap: jobs.IngestJob, events: list[tuple[str, dict]]) -> list[str]:
+    """A book job's facts: how many, and every claim refused or dropped with its reason."""
+    facts = snap.phases.get("P3") or {}
+    judged = {(chapter, slug): claims
+              for chapter, stories in (facts.get("judged") or {}).items()
+              for slug, claims in stories.items()}
+    refused = [d for m, d in events if m == "claim_refused" and d.get("attempt") == 1]
+    dropped = [d for m, d in events if m == "claim_dropped"]
+    leaks = [d for d in dropped if str(d.get("reason", "")).startswith("leak")]
+    story_held = [d for m, d in events if m == "story_held"]
+    empty = [slug for (_chapter, slug), claims in judged.items() if not claims]
     return [
-        *(
-            [f"stories: MISMATCH produced={len(stories)} accounted={accounted}"]
-            if accounted != len(stories)
-            else []
-        ),
-        *(
-            [f"stories: {len(available)} new beat(s) matched no produced story"]
-            if available
-            else []
-        ),
-        f"stories: produced={len(stories)} written={len(written)} (held={held}) "
-        f"folded={folded} left_out={len(left_out)} by_rule: "
-        + (" ".join(f"{rule}={n}" for rule, n in sorted(by_rule.items())) or "none"),
-        *(f"  left out [{rule}] {slug}: {reason}" for rule, slug, reason in left_out),
+        f"facts: {sum(map(len, judged.values()))} in {len(judged) - len(empty)} stories",
+        *(f"  nothing left of {slug}: every claim was refused" for slug in empty),
+        # A story whose round lost one request is held on its own and the job carries on,
+        # so without this line a missing story leaves no trace.
+        f"stories_held (P3)={len(story_held)}",
+        *(f"  {d.get('story_slug')}: {d.get('reason')}" for d in story_held),
+        f"claims: refused_attempt1={len(refused)} dropped={len(dropped)} "
+        f"leak_gate_drops={len(leaks)}",
+        *(f"  refused: {d.get('claim_id')}: {d.get('reason')}" for d in refused),
+        *(f"  dropped: {d.get('claim_id')}: {d.get('reason')}" for d in dropped),
+    ]
+
+
+def _stories_summary(snap: jobs.IngestJob, events: list[tuple[str, dict]]) -> list[str]:
+    """A stories job's matches and what became of every story."""
+    relations = Counter(d["relation"] for m, d in events if m == "facts_matched")
+    failed = [d for m, d in events if m == "match_failed"]
+    refused = [d for m, d in events if m == "sentence_refused"]
+    rows = story_fate_rows(snap)
+    count = Counter(row["fate"] for row in rows)
+    lost = [row for row in rows if row["fate"] == "left_out"]
+    return [
+        f"matched: {sum(relations.values())} facts told more than once: "
+        + (" ".join(f"{name}={n}" for name, n in sorted(relations.items())) or "none"),
+        *(f"  not matched: {d['place']}: {d['reason']}" for d in failed),
+        f"sentences refused by the story check: {len(refused)}",
+        *(f"  [{d['story_slug']}] {d['sentence']!r}: {d['reason']}" for d in refused),
+        f"stories: produced={len(rows)} "
+        + " ".join(f"{fate}={n}" for fate, n in sorted(count.items())),
+        *(f"  left out [{r['rule']}] {r['story_slug']}: {r['reason']}" for r in lost),
     ]
 
 
 def summary(snap: jobs.IngestJob, log_path: Path) -> str:
-    """The slice-9 measurements, read off the job log: the P6 hold rate
-    with every `beat_held` reason, the stories P3 held on their own
-    (`story_held` — an isolated transport failure inside the unit round,
-    which does not stop the job), and the P3 precision counters."""
+    """The job's measurements, read off its log and phases."""
     events = [(e.message, e.data) for e in snap.events if e.kind == "info"]
-    p6 = snap.phases.get("P6") or {}
-    held = [d for m, d in events if m == "beat_held"]
-    story_held = [d for m, d in events if m == "story_held"]
-    held_p6 = [d for d in held if d.get("phase") == "P6"]
-    skipped = sum(1 for m, _d in events if m == "merge_skipped")
-    decided = sum(1 for m, _d in events if m == "merge_decided")
-    stories = len(p6.get("new", [])) + len(p6.get("applied", [])) + len(held_p6)
-    # A story is judged only when a merge decided or held it; a story at a
-    # NEW place skips the merge without a merge_skipped event (job 1 printed
-    # merge_judged=12 on a run whose P6 made zero calls).
-    judged = decided + len(held_p6)
-    new_place = max(0, stories - skipped - judged)
-    rate = f"{len(held_p6) / judged:.2f}" if judged > 0 else "n/a"
-    refused1 = [d for m, d in events if m == "claim_refused" and d.get("attempt") == 1]
-    dropped = [d for m, d in events if m == "claim_dropped"]
-    leak_drops = [d for d in dropped if str(d.get("reason", "")).startswith("leak")]
-    written = (snap.phases.get("P7") or {}).get("written", 0)
-    lines = [
-        f"summary: status={snap.status} beats_written={written} job_log={log_path}",
-        f"p6: stories={stories} merge_judged={judged} held={len(held_p6)} "
-        f"skipped_no_beat={skipped} new_place={new_place} hold_rate={rate}",
-        "holds (beat_held): " + ("none" if not held else ""),
-        *(f"  [{d.get('phase')}] {d.get('story_slug')}: {d.get('reason')}" for d in held),
-        # A story whose P3 round lost one request is held on its own, and the
-        # job still commits every other story — so without this line a missing
-        # story leaves no trace in the summary a reader actually reads.
-        f"stories_held (P3)={len(story_held)}",
-        *(f"  {d.get('story_slug')}: {d.get('reason')}" for d in story_held),
-        f"claims: refused_attempt1={len(refused1)} dropped={len(dropped)} "
-        f"leak_gate_drops={len(leak_drops)}",
-        *(f"  refused: {d.get('claim_id')}: {d.get('reason')}" for d in refused1),
-        *(f"  dropped: {d.get('claim_id')}: {d.get('reason')}" for d in dropped),
-        *story_fates(snap, events),
+    written = len((snap.phases.get("P7") or {}).get("written") or {})
+    lines = [f"summary: status={snap.status} beats_written={written} job_log={log_path}"]
+    held = [d for m, d in events if m in ("beat_held", "unit_held")]
+    lines += [
+        "holds: " + ("none" if not held else ""),
+        *(f"  [{d.get('phase')}] {d.get('story_slug') or d.get('unit_key')}: {d.get('reason')}"
+          for d in held),
     ]
+    part = _stories_summary if snap.source.kind in CITY_JOBS else _book_summary
+    lines += part(snap, events)
     if snap.error:
         lines.append(f"error: {snap.error}")
     return "\n".join(lines)
@@ -547,47 +534,113 @@ def _as_of(value: str) -> int | str:
     return int(value) if value.isdigit() else value
 
 
-def _resume_refusal(store: _PrintingStore, args, beats_path: Path) -> str | None:
+def _resume_refusal(store: _PrintingStore, args, city_dir: Path) -> str | None:
     """Why `--resume` must not run, or None. Checked before any call."""
     job_dir = store.job_dir(args.resume)
     if not (job_dir / "job.json").is_file():
         return f"unknown job {args.resume!r} (no {job_dir / 'job.json'})"
     meta = json.loads((job_dir / "job.json").read_text(encoding="utf-8"))
-    book_log = beats_path.parent / "book-log.json"
-    logged = []
-    if book_log.is_file():
-        logged = json.loads(book_log.read_text(encoding="utf-8")).get("books_processed", [])
-    if (job_dir / "P7.json").is_file() or any(b.get("job_id") == args.resume for b in logged):
-        return "already committed (P7 ran: a resume would commit twice)"
-    present = [phase for phase in jobs.PHASES if (job_dir / f"{phase}.json").is_file()]
-    if present != list(jobs.PHASES[: len(present)]):
-        return f"gap in the phase files: {present}"
     source = meta["source"]
+    city_job = source["kind"] in CITY_JOBS
+    phases = jobs.CITY_PHASES if city_job else jobs.BOOK_PHASES
+    present = [phase for phase in phases if (job_dir / f"{phase}.json").is_file()]
+    if phases[-1] in present or (city_job and _logged(city_dir, args.resume)):
+        return f"already finished ({phases[-1]} ran)"
+    if present != list(phases[: len(present)]):
+        return f"gap in the phase files: {present}"
     if args.chunk_dir is not None and str(args.chunk_dir) != source.get("chunk_dir"):
         return f"--chunk-dir {args.chunk_dir} conflicts with the job's {source.get('chunk_dir')}"
     if args.chunk is not None and args.chunk != source.get("chunks"):
         return f"--chunk {args.chunk} conflicts with the job's {source.get('chunks')}"
+    if args.repair is not None and [args.repair] != source.get("jobs"):
+        return f"--repair {args.repair} conflicts with the job's {source.get('jobs')}"
+    if args.stories is not None and _story_keys(args.stories) != source.get("stories"):
+        return f"--stories {args.stories} does not list the job's stories"
+    if args.facts_from is not None and args.facts_from != source.get("jobs"):
+        return f"--facts-from {args.facts_from} conflicts with the job's {source.get('jobs')}"
     if args.as_of is not None and _as_of(args.as_of) != meta["as_of"]:
         return f"--as-of {args.as_of} conflicts with the job's {meta['as_of']}"
-    if _city_sha256(beats_path.parent) != meta["city_files_sha256"]:
-        return (
-            "the city's story file or fact list changed since the job started "
-            "(a saved P6 holds the engine's whole state)"
-        )
+    if city_job and _city_sha256(city_dir) != meta["city_files_sha256"]:
+        return "the city's story file or fact list changed since the job started"
     return None
+
+
+def _story_keys(path: Path) -> list[str]:
+    """The stories a repair names: a JSON list of their keys."""
+    return list(json.loads(Path(path).read_text(encoding="utf-8")))
+
+
+def _restore_jobs_read(store: _PrintingStore, job: jobs.IngestJob) -> None:
+    """Load every finished job `job` reads, and the ones those read."""
+    for job_id in job.source.jobs or []:
+        if (store.job_dir(job_id) / "job.json").is_file():
+            read, _meta = store.restore(job_id)
+            _restore_jobs_read(store, read)
+
+
+def _logged(city_dir: Path, job_id: str) -> bool:
+    """Whether the city's book log says this job already wrote its stories."""
+    path = city_dir / city_files.LOG_FILE
+    if not path.is_file():
+        return False
+    log = json.loads(path.read_text(encoding="utf-8"))
+    return any(book.get("job_id") == job_id for book in log.get("books_processed", []))
+
+
+def job_inputs(
+    job: jobs.IngestJob, store: _PrintingStore, client: llm.ModelClient
+) -> tuple[dict[str, str], llm.CostEstimate, tuple[pricing.PlanRow, ...], str]:
+    """Everything the job reads, hashed by name; its estimate; the plan the estimate
+    prices; and one line saying what it reads. Raises `stage.JobRefused`."""
+    found = store.log_dir.parent / lookups.LOOKUPS_FILE
+    looked_up = {found.name: _sha256(found.read_bytes())} if found.is_file() else {}
+    if job.source.kind == "repair":
+        before = repair.repaired_job(job, store)
+        stories = repair.named_stories(job, before)
+        hashes = {before.id: _sha256(json.dumps(
+            {phase: before.phases[phase] for phase in ("MATCH", "P7")}, sort_keys=True
+        ))}
+        for book in repair.books_of(job, store):
+            hashes[book.job.id] = _sha256(json.dumps(book.job.phases["P3"], sort_keys=True))
+        plan = pricing.REPAIR_PLAN
+        return (hashes | looked_up, write.estimate(client, stories, plan), plan,
+                f"{len(stories)} stories of {before.id}, written again")
+    if job.source.kind == "facts":
+        books = write.read_facts(job, store)
+        stories = [told for book in books for told in book.stories]
+        hashes = {
+            book.job.id: _sha256(json.dumps(book.job.phases["P3"], sort_keys=True))
+            for book in books
+        }
+        reads = ", ".join(Path(book.job.source.chunk_dir or "").name for book in books)
+        return hashes | looked_up, write.estimate(client, stories), pricing.WRITE_PLAN, reads
+    units, _manifest = run.intake(job)
+    chunks = ", ".join(dict.fromkeys(unit.chunk for unit in units))
+    reads = (f"{Path(job.source.chunk_dir or '').name} [{chunks}] "
+             f"parts={len(units)} "
+             f"as_of={job.as_of} rights={job.rights_basis}")
+    hashes = {unit.key: _sha256(unit.text) for unit in units}
+    return hashes, pricing.estimate_book(client, units), pricing.BOOK_PLAN, reads
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--city", required=True)
-    parser.add_argument("--chunk-dir", type=Path, default=None,
-                        help="required for a new job; taken from the job on --resume")
+    parser.add_argument("--chunk-dir", type=Path, default=None, help="the book a new job reads")
+    parser.add_argument("--facts-from", action="append", default=None, metavar="JOB_ID",
+                        help="write the city's stories from this finished book job's facts; "
+                        "repeat per book")
+    parser.add_argument("--repair", default=None, metavar="JOB_ID",
+                        help="write some stories of this finished stories job again; every "
+                        "other story stays as it is")
+    parser.add_argument("--stories", type=Path, default=None,
+                        help="with --repair: a JSON file listing the keys of those stories")
     parser.add_argument(
         "--chunk", action="append", default=None,
         help="a chunk stem from the manifest; repeatable; absent = the whole book",
     )
     parser.add_argument("--as-of", default=None,
-                        help="the source's as-of year (or ISO date); required for a new job")
+                        help="the book's as-of year (or ISO date); required for a book job")
     parser.add_argument("--rights-basis", default="owned_copy")
     parser.add_argument("--data-root", type=Path, default=None,
                         help="defaults to INGEST_DATA_ROOT, then the repo's data-ingest/")
@@ -596,13 +649,15 @@ def main(argv: list[str] | None = None) -> int:
                         help="continue a job from its phase files instead of starting one")
     parser.add_argument("--yes", action="store_true", help="proceed past the estimate and spend")
     parser.add_argument("--max-usd", type=float, default=None,
-                        help="hard spend ceiling: once metered spend reaches it no new call "
-                        "is made and the job ends error, resumable")
+                        help="hard spend ceiling for the whole job, resumes included: once "
+                        "metered spend reaches it no new call is made and the job ends error, "
+                        "resumable (default: the printed estimate)")
     parser.add_argument("--summary-of", default=None, metavar="JOB_ID",
                         help="print a finished job's summary from its directory ($0, writes "
                         "nothing) and exit")
-    parser.add_argument("--stop-after", choices=sorted(run.STOP_AFTER_ROWS), default=None,
-                        help="end the job after this phase: nothing written, its output kept")
+    parser.add_argument("--stop-after", choices=tuple(run.STOP_AFTER.values()),
+                        default=None, help="end the job after this phase, its output kept: P2 "
+                        "for a book's facts, TODAY (the look-ups) for a city's stories")
     args = parser.parse_args(argv)
     data_root = args.data_root or Path(os.environ.get("INGEST_DATA_ROOT") or ROOT / "data-ingest")
     if args.summary_of is not None:
@@ -615,26 +670,39 @@ def main(argv: list[str] | None = None) -> int:
         job, _meta = reader.restore(args.summary_of)
         print(
             f"read from disk: phases {' '.join(p for p in jobs.PHASES if p in job.phases)} "
-            "(a job's status is not stored; a P7 phase means it committed)"
+            "(a job's status is not stored; its last phase says whether it finished)"
         )
         print(summary(reader.get(args.summary_of), reader.log_path(args.summary_of)))
         return 0
-    if args.resume is None and (args.chunk_dir is None or args.as_of is None):
-        parser.error("a new job needs --chunk-dir and --as-of")
+    if args.resume is None:
+        if sum(x is not None for x in (args.chunk_dir, args.facts_from, args.repair)) != 1:
+            parser.error("a new job needs one of --chunk-dir, --facts-from and --repair")
+        if (args.repair is None) != (args.stories is None):
+            parser.error("--repair and --stories go together")
+        if args.chunk_dir is not None and args.as_of is None:
+            parser.error("a book job needs --as-of")
 
     paths = ensure_root(data_root, args.repo_data, args.city)
+    city_dir = paths["beats"].parent
     print(f"data root: {data_root} (beats: {paths['beats']})")
 
     store = _PrintingStore(data_root / args.city / "jobs")
     holder: dict[str, str] = {}
     resumed_phases: list[str] = []
+    meta = None
     if args.resume is not None:
-        refusal = _resume_refusal(store, args, paths["beats"])
+        refusal = _resume_refusal(store, args, city_dir)
         if refusal is not None:
             print(f"resume refused: {refusal}")
             return 2
         job, meta = store.restore(args.resume)
         resumed_phases = [phase for phase in jobs.PHASES if phase in job.phases]
+    elif args.repair is not None:
+        job = store.create(city=args.city, source={
+            "kind": "repair", "jobs": [args.repair], "stories": _story_keys(args.stories),
+        })
+    elif args.facts_from is not None:
+        job = store.create(city=args.city, source={"kind": "facts", "jobs": args.facts_from})
     else:
         job = store.create(
             city=args.city,
@@ -642,52 +710,51 @@ def main(argv: list[str] | None = None) -> int:
             as_of=_as_of(args.as_of),
             rights_basis=args.rights_basis,
         )
-        meta = None
+    _restore_jobs_read(store, job)
     client = _CountingClient(
-        run.client_from_env(client_event_sink(store, holder)), max_usd=args.max_usd
+        run.client_from_env(client_event_sink(store, holder)), max_usd=args.max_usd,
+        already=store.spent(job.id), on_spend=lambda usd: store.set_spent(job.id, usd),
     )
     holder["job_id"] = job.id
 
     try:
-        units, _manifest = run.intake(job)
-        run.load_beats(paths["beats"].parent)  # an unreadable city file stops the job first
-    except run.JobRefused as refused:
+        city_files.load(city_dir)  # an unreadable city file stops the job first
+        inputs, estimate, plan, reads = job_inputs(job, store, client)
+    except stage.JobRefused as refused:
         print(f"job refused: {refused}")
         return 2
     if meta is not None:
-        changed = [u.chunk for u in units if meta["chunk_sha256"].get(u.chunk) != _sha256(u.text)]
+        changed = [name for name, sha in inputs.items() if meta["inputs_sha256"].get(name) != sha]
         if changed:
-            print(f"resume refused: source chunk text changed since the job started: {changed}")
+            print(f"resume refused: what the job reads changed since it started: {changed}")
             return 2
-    chunk_dir_name = Path(job.source.chunk_dir or "").name
-    print(f"job {job.id}: {args.city} <- {chunk_dir_name} "
-          f"[{', '.join(u.chunk for u in units)}] as_of={job.as_of} rights={job.rights_basis}")
-    estimate = run.estimate_job(client, units)
-    _print_estimate(estimate)
+    print(f"job {job.id}: {args.city} <- {reads}")
     if args.stop_after is not None:
-        stage = run.stage_spend(estimate, args.stop_after)
-        print(
-            f"stop-after {args.stop_after}: projected=${stage['projected']:.4f} "
-            f"first_pass=${stage['first_pass']:.4f} expected=${stage['expected']:.4f} "
-            f"cap_bound=${stage['cap_bound']:.4f} (only the rows this run can reach)"
-        )
+        if args.stop_after != run.STOP_AFTER.get(job.source.kind):
+            print(f"job refused: a {job.source.kind} job does not stop after {args.stop_after}")
+            return 2
+        plan = plan[: pricing.ROWS_THROUGH[args.stop_after]]
+        print(f"stop-after {args.stop_after}: only the rows this run can reach are priced")
+    _print_estimate(estimate, plan)
+    if client.max_usd is None:
+        client.max_usd = pricing.spend(plan, estimate)["projected"]
     if not args.yes:
         print("run refused: re-run with ARGS=\"... --yes\" to spend this.")
         return 2
+    print(f"spend ceiling: ${client.max_usd:.2f} for the whole job, of which "
+          f"${client.already:.2f} is already spent")
 
     if args.resume is not None:
         store.append_event(job.id, "info", "resumed", data={"phases": resumed_phases})
     else:
-        store.write_job_file(job, units, paths["beats"])
+        store.write_job_file(job, inputs, city_dir)
     run.run_job(job.id, store, client, data_root=data_root, stop_after=args.stop_after)
     finished = store.get(job.id)
     if finished is None:  # the store never forgets a job it created
         raise KeyError(job.id)
-    log_path = store.log_path(job.id)
-    print(summary(finished, log_path))
-    print("\n".join(_spend_lines(estimate, client)))
-    done = "stopped" if args.stop_after is not None else "committed"
-    return 0 if finished.status == done else 1
+    print(summary(finished, store.log_path(job.id)))
+    print("\n".join(_spend_lines(estimate, plan, client)))
+    return 1 if finished.status == "error" else 0
 
 
 if __name__ == "__main__":
