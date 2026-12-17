@@ -1,0 +1,93 @@
+{
+ "what": "Input tokens and web searches of each real story look-up, as the provider billed them. Numbers only.",
+ "look_ups": [
+  {
+   "searches": 2,
+   "input_tokens": 23780
+  },
+  {
+   "searches": 7,
+   "input_tokens": 186856
+  },
+  {
+   "searches": 3,
+   "input_tokens": 50954
+  },
+  {
+   "searches": 7,
+   "input_tokens": 148192
+  },
+  {
+   "searches": 4,
+   "input_tokens": 59525
+  },
+  {
+   "searches": 5,
+   "input_tokens": 139286
+  },
+  {
+   "searches": 4,
+   "input_tokens": 63725
+  },
+  {
+   "searches": 6,
+   "input_tokens": 117920
+  },
+  {
+   "searches": 5,
+   "input_tokens": 111127
+  },
+  {
+   "searches": 8,
+   "input_tokens": 249555
+  },
+  {
+   "searches": 5,
+   "input_tokens": 108782
+  },
+  {
+   "searches": 4,
+   "input_tokens": 89578
+  },
+  {
+   "searches": 6,
+   "input_tokens": 99520
+  },
+  {
+   "searches": 6,
+   "input_tokens": 151806
+  },
+  {
+   "searches": 8,
+   "input_tokens": 186424
+  },
+  {
+   "searches": 3,
+   "input_tokens": 56363
+  },
+  {
+   "searches": 3,
+   "input_tokens": 60712
+  },
+  {
+   "searches": 5,
+   "input_tokens": 139396
+  },
+  {
+   "searches": 5,
+   "input_tokens": 101457
+  },
+  {
+   "searches": 3,
+   "input_tokens": 63918
+  },
+  {
+   "searches": 3,
+   "input_tokens": 54218
+  },
+  {
+   "searches": 2,
+   "input_tokens": 23994
+  }
+ ]
+}

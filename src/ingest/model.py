@@ -62,13 +62,6 @@ narrower measure.
 Slice 4 adds VERDICT_NOT_ENTAILED: a claim whose verdict.entailed is false
 is refused — P3 (src/ingest/judge_claims.py) drops a refused claim, so one
 on disk means a gate was bypassed.
-
-ADR-0004 adds judgments: a source's `judgments` are its own judgment words
-(CONTEXT.md "Judgment"), each a case-insensitive whole word of that
-source's span (JUDGMENT_NOT_IN_SPAN). A resolved claim's narration line is
-its text plus the words its sources judge it with that the text does not
-carry (`claim_judgments`, `narration_line`), and `claims_hash` hashes those
-lines: a claim with no judgments hashes as its bare text, as before.
 """
 
 from __future__ import annotations
@@ -145,20 +138,7 @@ def _cased_run(run_text: str, text: str) -> re.Match[str] | None:
     return re.search(pattern, text, re.I)
 
 
-#: A shared run with no more than this many ORDINARY words — names and
-#: their small joining words set aside — is a name with its furniture, not the
-#: source's phrasing (owner ruling 2026-10-11). Two passes "the seventh
-#: regiment of the New York National Guard" and "in the heart of the Upper
-#: East Side"; three still refuses "an eccentric German baroness named Hilla
-#: Rebay" (owner ruling 2026-09-13) and "the most elegant hotels in New York
-#: City".
-NAME_RUN_ORDINARY_WORDS_MAX = 2
-#: …and only up to this many words in all: a name with its furniture, not a
-#: sentence built of names ("The Astors and the Vanderbilts and the Carnegies
-#: built mansions on Fifth Avenue and Madison Avenue" has two ordinary words
-#: and is the source's sentence). The pilot's exempt runs were 8 and 9 words.
-NAME_RUN_WORDS_MAX = 12
-#: A sentence that uses the name exemption may share no more than this many
+#: A sentence that holds a shared name may share no more than this many
 #: ordinary words with the story's spans, every shared run of
 #: `_SENTENCE_RUN_FLOOR`+ words counted (owner ruling 2026-10-12: five or more
 #: is a lift). Measured on the whole Moon book's 33 such sentences, each
@@ -171,19 +151,32 @@ NAME_RUN_WORDS_MAX = 12
 NAME_SENTENCE_ORDINARY_WORDS_MAX = 4
 _SENTENCE_RUN_FLOOR = 3
 #: How much of a long source counts as "the passage around the name": this many
-#: characters either side of where the exempt run sits in it. The P4 gate hands
+#: characters either side of where the shared name run sits in it. The P4 gate hands
 #: the measure a whole chapter (a cited span can stop mid-sentence), and three
 #: stock words found pages away ("in the morning") are not the sentence
 #: tracking its source. Measured on the whole Moon book at 150, 300 and 600:
 #: the same six sentences refused each time.
 LIFT_PASSAGE_CHARS = 300
-_SENTENCE_END = re.compile(r"[.!?][\"'\u201d\u2019)]*\s+")
+#: Where a sentence can end: a terminal mark, optional closing quotes or brackets,
+#: whitespace, then something that can open the next one.
+_SENTENCE_END = re.compile(r"[.!?][\"'\u201d\u2019)]*\s+(?=[A-Z0-9\"'\u201c\u2018(])")
+#: Initials with a period after each ("U.S.", "D.C.") end a sentence only before a word that
+#: usually opens one; before a name they belong to it ("the S.S. Olympic").
+_SENTENCE_OPENERS: frozenset[str] = frozenset({
+    "the", "a", "an", "it", "its", "in", "on", "at", "by", "for", "from", "after", "before",
+    "when", "while", "he", "she", "they", "we", "his", "her", "their", "this", "that", "these",
+    "those", "there", "then", "and", "but", "as", "no", "one",
+})
+#: Abbreviations whose period ends no sentence.
+_ABBREVIATIONS = frozenset(
+    {"mr", "mrs", "ms", "dr", "st", "ave", "no", "jr", "sr", "prof", "mt", "ft"}
+)
 
 
-def ordinary_words(cased: str, *, opens_sentence: bool = False) -> int:
-    """How many words of a shared run are ordinary words: neither part of a
-    proper name nor one of the small joining words (`PROPER_NAME_SMALL_WORDS`).
-    A number counts as ordinary.
+def _word_roles(cased: str, opens_sentence: bool) -> list[tuple[bool, bool]]:
+    """(small, name) for every word of `cased`: `small` when it is one of the
+    small joining words (`PROPER_NAME_SMALL_WORDS`), `name` when it is a
+    capitalized word that is part of a proper name.
 
     A capital that only opens a sentence is not a name unless a capitalized
     word follows it ("Everything at this market" is ordinary; "Sarah Delano
@@ -191,32 +184,72 @@ def ordinary_words(cased: str, *, opens_sentence: bool = False) -> int:
     words = list(_WORD.finditer(cased))
     small = [w.group().lower() in PROPER_NAME_SMALL_WORDS for w in words]
     capital = [w.group()[0].isupper() and not small[i] for i, w in enumerate(words)]
-    ordinary = 0
+    roles = []
     for i, word in enumerate(words):
-        if small[i]:
-            continue
         gap = cased[words[i - 1].end() : word.start()] if i else ""
         opens = opens_sentence if i == 0 else any(mark in gap for mark in ".!?:")
         follows = i + 1 < len(words) and capital[i + 1]
-        if not (capital[i] and (not opens or follows)):
-            ordinary += 1
-    return ordinary
+        roles.append((small[i], not small[i] and capital[i] and (not opens or follows)))
+    return roles
+
+
+def ordinary_words(cased: str, *, opens_sentence: bool = False) -> int:
+    """How many words of a shared run are ordinary words: neither part of a
+    proper name nor one of the small joining words. A number counts as
+    ordinary."""
+    return sum(
+        1 for small, name in _word_roles(cased, opens_sentence) if not small and not name
+    )
+
+
+def unnamed_words(cased: str, *, opens_sentence: bool = False) -> int:
+    """How many words of a shared run are not part of a name. A small joining
+    word counts as part of a name only between two name words ("the Louvre in
+    Paris, the Prado in Madrid"); anywhere else it counts, so a copied phrase
+    of plain words is measured whole."""
+    roles = _word_roles(cased, opens_sentence)
+    return sum(
+        1
+        for i, (small, name) in enumerate(roles)
+        if not name and not (small and _between_names(roles, i))
+    )
+
+
+def _between_names(roles: list[tuple[bool, bool]], i: int) -> bool:
+    """The nearest non-small words on both sides of word `i` are name words."""
+    before = next((name for small, name in reversed(roles[:i]) if not small), False)
+    after = next((name for small, name in roles[i + 1 :] if not small), False)
+    return before and after
+
+
+def sentence_stops(text: str) -> list[tuple[int, int]]:
+    """The (start, end) of every sentence ending in `text`: the mark and the space after
+    it. THE rule for where a sentence ends; a title or an initial ("Mr. and Mrs. John D.
+    Rockefeller") ends none."""
+    stops = []
+    for stop in _SENTENCE_END.finditer(text):
+        before = re.search(r"(\w+)$", text[: stop.start()])
+        word = before.group(1) if before else ""
+        initial = len(word) == 1 and word.isupper()
+        if initial and text[: stop.start() - 1].endswith("."):
+            following = re.match(r"\W*(\w+)", text[stop.end():])
+            initial = following is None or following.group(1).lower() not in _SENTENCE_OPENERS
+        if text[stop.start()] == "." and (word.lower() in _ABBREVIATIONS or initial):
+            continue
+        stops.append(stop.span())
+    return stops
 
 
 def _sentence_at(text: str, start: int, end: int) -> tuple[int, int]:
     """The bounds of the sentence of `text` that holds [start, end), its
     closing quotation mark included — a slice that lost it would unpair the
-    quotation and cost an attributed quote its exemption.
-
-    A plain split on . ! ?: an abbreviation ("Mott St. near…") ends the
-    sentence early, so the measure sees less of it. That errs toward passing,
-    never toward a false refusal."""
+    quotation and cost an attributed quote its exemption."""
     begin = 0
-    for stop in _SENTENCE_END.finditer(text):
-        if stop.end() <= start:
-            begin = stop.end()
-        elif stop.start() >= end - 1:
-            return begin, stop.end()
+    for stop, after in sentence_stops(text):
+        if after <= start:
+            begin = after
+        elif stop >= end - 1:
+            return begin, after
     return begin, len(text)
 
 
@@ -271,20 +304,20 @@ def lift_run(
     text: str, source: str, run_length: int, context: Sequence[str] = ()
 ) -> dict[str, Any] | None:
     """What makes `text` a lift against `source`, or None. Either the first
-    run of `run_length`+ words they share, outside an attributed quotation
-    (`scripts.verbatim.run_outside_quotation`), that is more than a name with
-    its furniture (`length` and `text` are that run's), or a SENTENCE around
-    an exempt name run that shares too much (`sentence` is True, `text` is its
-    shared runs joined by " … ", `length` their words added up).
+    run they share, outside an attributed quotation
+    (`scripts.verbatim.run_outside_quotation`), with `run_length`+ words that
+    are not part of a name (`length` and `text` are that run's), or a SENTENCE
+    around a shared run that holds names and shares too much (`sentence` is
+    True, `text` is its shared runs joined by " … ", `length` their words
+    added up).
 
-    A run is more than a name with its furniture when it has more than
-    `NAME_RUN_ORDINARY_WORDS_MAX` ordinary words (`ordinary_words`), or longer
-    than `NAME_RUN_WORDS_MAX` words; None when there is none. An exempt run is
-    masked and the measure runs again, so a lift elsewhere in the text is
-    still found (a text that keeps yielding exempt runs is refused, not
-    passed).
+    Names are invisible to the count: they neither count toward
+    `run_length` nor break a run, so the plain words on either side of a name
+    still add up (`unnamed_words`). A run under the count is masked and the
+    measure runs again, so a lift elsewhere in the text is still found (a
+    text that keeps yielding such runs is refused, not passed).
 
-    An exempt run does not launder its sentence: the sentence it sits in is
+    A shared name does not launder its sentence: the sentence it sits in is
     measured against `source` and `context` (the story's other spans, or the
     same chapter) together — a long source only as the passage around the run
     (`_passages_around`) — and more than `NAME_SENTENCE_ORDINARY_WORDS_MAX`
@@ -301,11 +334,11 @@ def lift_run(
         if found["length"] < run_length:
             return None
         cased = _cased_run(found["text"], masked)
-        if cased is None or found["length"] > NAME_RUN_WORDS_MAX:
+        if cased is None:
             return found
         before = masked[: cased.start()].rstrip(" \t\n\"'\u201c\u2018(")
         opens = not before or before[-1] in ".!?:"
-        if ordinary_words(cased.group(0), opens_sentence=opens) > NAME_RUN_ORDINARY_WORDS_MAX:
+        if unnamed_words(cased.group(0), opens_sentence=opens) >= run_length:
             return found
         begin, end = _sentence_at(text, cased.start(), cased.end())
         shared, runs = _sentence_shared(
@@ -322,12 +355,12 @@ def lift_run(
 
 
 def sentence_bounds(text: str) -> list[tuple[int, int]]:
-    """The (start, end) bounds of every sentence of `text`, in order, split the way
-    `_sentence_at` splits; blank stretches are left out."""
+    """The (start, end) bounds of every sentence of `text`, in order; blank
+    stretches are left out."""
     bounds, begin = [], 0
-    for stop in _SENTENCE_END.finditer(text):
-        bounds.append((begin, stop.end()))
-        begin = stop.end()
+    for _stop, after in sentence_stops(text):
+        bounds.append((begin, after))
+        begin = after
     bounds.append((begin, len(text)))
     return [(b, e) for b, e in bounds if text[b:e].strip()]
 
@@ -384,60 +417,11 @@ def bind(text: str, span: str = "") -> str:
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
 
-def whole_word(word: str, text: str) -> bool:
-    """`word` (any case) stands in `text` as a whole word or phrase. The one
-    definition the validator, `claim_judgments` and the merge share
-    (ADR-0004), so "carried" and "in its span" can never disagree."""
-    stripped = word.strip()
-    return bool(stripped) and re.search(
-        rf"(?<!\w){re.escape(stripped)}(?!\w)", text, re.IGNORECASE
-    ) is not None
-
-
-def judgment_carried(word: str, text: str, judged: list[str]) -> bool:
-    """THE rule for whether a claim already carries a judgment (ADR-0004),
-    shared by `claim_judgments` (the narration line and its hash) and the
-    merge (what reruns): a whole word of the claim's `text`, or the same
-    judgment, case aside, as one its sources already make. The two must
-    agree, or a beat's hash changes without a rerun and P7 refuses the
-    file (skeptic panel 2026-09-27: "masterpiece" beside "1959 masterpiece")."""
-    key = word.strip().lower()
-    return whole_word(word, text) or key in {j.strip().lower() for j in judged}
-
-
-def claim_judgments(claim: dict[str, Any]) -> list[str]:
-    """The judgment words a claim's sources make that its text does not
-    carry: source order, the first-seen spelling, deduplicated regardless
-    of case (`judgment_carried`)."""
-    words: list[str] = []
-    for source in claim.get("sources", []):
-        for word in source.get("judgments") or []:
-            if not word.strip() or judgment_carried(word, claim["text"], words):
-                continue
-            words.append(word.strip())
-    return words
-
-
-def narration_line(text: str, judgments: list[str]) -> str:
-    """What P4 and P5 read for one claim, and what `claims_hash` hashes:
-    the bare text, or the text with its judgments beside it. No bullet —
-    the prompt renderer adds that."""
-    return f"{text} (Also called: {', '.join(judgments)})" if judgments else text
-
-
 def claims_hash(claims: list[dict[str, Any]]) -> str:
-    """SHA-256 of the resolved claims' narration lines, '\\n'-joined, in
-    file order: each claim's text, plus the judgments its sources make
-    that the text does not carry (`narration_line`). A claim with no
-    judgments hashes as its bare text, so a beat without them hashes
-    exactly as it always has. No resolved claims hashes the empty string.
-    """
-    lines = [
-        narration_line(claim["text"], claim_judgments(claim))
-        for claim in claims
-        if claim.get("status") == "resolved"
-    ]
-    return hashlib.sha256("\n".join(lines).encode("utf-8")).hexdigest()
+    """SHA-256 of the resolved claims' texts, '\\n'-joined, in file order. No
+    resolved claims hashes the empty string."""
+    texts = [claim["text"] for claim in claims if claim.get("status") == "resolved"]
+    return hashlib.sha256("\n".join(texts).encode("utf-8")).hexdigest()
 
 
 def _normalize_ws(text: str) -> str:
@@ -450,9 +434,9 @@ def _normalize_ws(text: str) -> str:
 def recovered_span(source: dict[str, Any], chunks_root: str | Path) -> str:
     """The whitespace-normalized verbatim span a committed source dict points
     at, recovered through its chunk under `chunks_root` — for the offline tools
-    (claim_conflicts, lift_report, rejudge) and the run-time
-    rerun that read beats.json back, where the span is no longer stored. A dict
-    that still carries a non-empty `span` (an in-process record) is taken as-is.
+    (lift_report, rejudge, the story row) that read a record back, where the
+    span is no longer stored. A dict that still carries a non-empty `span` (an
+    in-process record) is taken as-is.
 
     The value equals what the verdict was bound over at judge time
     (`unit.source` stores `normalize_ws` of the same bytes), so a tool re-binding
@@ -477,6 +461,11 @@ def _validate_as_of(value: Any) -> Any:
     except ValueError as exc:
         raise ValueError("as_of string must be an ISO date (YYYY-MM-DD)") from exc
     return value
+
+
+def as_of_year(as_of: int | str) -> int:
+    """The year of an as-of value: an int year, or an ISO date's year."""
+    return as_of if isinstance(as_of, int) else int(str(as_of)[:4])
 
 
 def span_pointer(chunk_text: str, char_start: int, char_end: int) -> tuple[tuple[int, int], str]:
@@ -505,16 +494,13 @@ class Source(BaseModel):
     byte_span: tuple[int, int] | None = None
     sha256: str | None = None
     #: The recovered span text, carried IN-PROCESS and in phase checkpoints
-    #: only. `run.beat_record` excludes it from the committed record, so a
+    #: only. `write.beat_record` excludes it from the committed record, so a
     #: Source read back from the corpus carries "" here until `validate()`
     #: recovers it from the chunk through the pointer.
     span: str = ""
     as_of: int | str
     rights_basis: Literal["owned_copy", "cc_by_sa", "public_domain", "own_work", "permission"]
     stated_value: str | int | float | None = None
-    #: This source's own judgment words, verbatim (ADR-0004); each a
-    #: whole word of its span (JUDGMENT_NOT_IN_SPAN).
-    judgments: list[str] = []
     # cc_by_sa attribution fields (Rights and licensing in the spec); their
     # presence/absence rule (CC_BY_SA_FIELDS_MISSING) is a later step's check.
     article_title: str | None = None
@@ -819,16 +805,6 @@ def _identity_and_arc_errors(
 
         for source in claim.sources:
             errors.extend(_cc_by_sa_errors(label, claim.claim_id, source))
-            for word in source.judgments:
-                # `source.span` is "" only when it could not be recovered (no
-                # chunks_root, or a grounding failure already reported) — the
-                # verbatim text is then unavailable, so this check is skipped
-                # rather than run against an empty string.
-                if source.span and not whole_word(word, source.span):
-                    errors.append(
-                        f"JUDGMENT_NOT_IN_SPAN {label}: claim {claim.claim_id} source "
-                        f"{source.source_id}: judgment {word!r} is not a whole word of its span"
-                    )
 
     return errors
 
@@ -893,11 +869,11 @@ def lift_sources(beat: Beat, chunks_root: Path | None) -> list[tuple[str, str]]:
 
 
 def _narration_lift_errors(label: str, beat: Beat, chunks_root: Path | None) -> list[str]:
-    """NARRATION_LIFT: `beat.narration.text` shares an 8+ word run, measured
-    outside attributed quotation and a name with its furniture exempt
-    (`lift_run`), with what its claims were cited from (`lift_sources`: the
-    chunks when given, else the spans) — or a sentence of it around such a
-    name shares too much with them together.
+    """NARRATION_LIFT: `beat.narration.text` shares a run of 8+ words that
+    are not part of a name, measured outside attributed quotation (`lift_run`),
+    with what its claims were cited from (`lift_sources`: the chunks when
+    given, else the spans) — or a sentence of it around a shared name shares
+    too much with them together.
     Reports the first source (claim/source order) whose run clears the
     block; stops there rather than listing every one a narration lifts from.
     """

@@ -290,108 +290,6 @@ def _draft(text: str, claims) -> narrate.NarrationDraft:
     )
 
 
-def _sentence_verdict(entailed: bool, reason: str) -> llm.MockAnswer:
-    return llm.MockAnswer(
-        text=json.dumps({"entailed": entailed, "reason": reason}), model_id=RESPONSE_JUDGE_MODEL
-    )
-
-
-def _armed_judge(
-    batch_answers: dict, author_answers: list[llm.MockAnswer], sentences: list[str]
-) -> llm.MockClient:
-    """A MockClient scripted with the judge's batch answers and the
-    author's sync answers, armed against the sentences and the real P5_PLAN."""
-    _events, sink = _sink_and_events()
-    mock = llm.MockClient(sink, answers={"author": author_answers}, batch_answers=batch_answers)
-    mock.estimate(sentences, list(judge_narration.P5_PLAN))
-    return mock
-
-
-def _beat_record(claims, judged: judge_narration.JudgedNarration) -> dict:
-    """The §2 record a job would write from P3's claims and P5's narration."""
-    return {
-        "beat_id": "new_york/guggenheim-museum/how-the-museum-came-to-be",
-        "city_name": "new_york",
-        "poi_name": "Guggenheim Museum",
-        "story_slug": "how-the-museum-came-to-be",
-        "title": "How the museum came to be",
-        "beat_type": "anecdote",
-        "lenses": ["hidden_history"],
-        "claims": [
-            {
-                "claim_id": c.draft.claim_id,
-                "text": c.draft.text,
-                "kind": c.draft.kind,
-                "status": "resolved",
-                "sources": [c.draft.source.model_dump()],
-                "verdict": c.verdict.model_dump(),
-            }
-            for c in claims
-        ],
-        "narration": judged.narration.model_dump(),
-        "duration_sec": judged.duration_sec,
-        "review": judged.review.model_dump(),
-    }
-
-
-def test_every_sentence_is_judged_and_the_verdict_is_bound():
-    """P5 judges every sentence of the narration in one batch under the
-    narration judge (P5 is a batch phase), each prompt carrying that one
-    sentence and the claim texts — never a span. The verdict counts the
-    entailed sentences, is bound by SHA-256 to exactly the text judged,
-    and carries the model id the RESPONSE reported. The beat a job would
-    assemble from P3's claims and this narration passes the slice-1
-    validator, span grounding included."""
-    unit = _real_unit()
-    claims = [_judged(unit, "c01", ADDRESS_CLAIM), _judged(unit, "c02", COMPLETED_CLAIM)]
-    story = _story(["c01", "c02"])
-    draft = _draft(CLEAN_NARRATION, claims)
-    assert judge_narration.sentences(CLEAN_NARRATION) == CLEAN_SENTENCES
-    mock = _armed_judge(
-        {
-            judge_narration.sentence_custom_id(draft, 0, 1): _sentence_verdict(True, "c01"),
-            judge_narration.sentence_custom_id(draft, 1, 1): _sentence_verdict(True, "c02"),
-        },
-        [],
-        CLEAN_SENTENCES,
-    )
-    recorder = _RecordingClient(mock)
-
-    judged = judge_narration.judge_narration(story, draft, claims, recorder)
-
-    assert [(c["role"], c["phase"]) for c in recorder.batch_calls] == [("narration_judge", "P5")]
-    assert recorder.sync_calls == []
-    prompts_sent = recorder.batch_calls[0]["prompts"]
-    assert [custom_id for custom_id, _ in prompts_sent] == [
-        judge_narration.sentence_custom_id(draft, 0, 1),
-        judge_narration.sentence_custom_id(draft, 1, 1),
-    ]
-    for (_, prompt), sentence in zip(prompts_sent, CLEAN_SENTENCES, strict=True):
-        assert sentence in prompt
-        assert ADDRESS_CLAIM["text"] in prompt
-        assert COMPLETED_CLAIM["text"] in prompt
-        assert ADDRESS_CLAIM["span"] not in prompt
-        assert "passed away" not in prompt
-
-    assert isinstance(judged, judge_narration.JudgedNarration)
-    narration = judged.narration
-    assert isinstance(narration, model.Narration)
-    assert narration.text == CLEAN_NARRATION
-    assert narration.claims_hash == draft.claims_hash
-    assert narration.author_model == RESPONSE_AUTHOR_MODEL
-    assert narration.flags == []
-    verdict = narration.verdict
-    assert (verdict.sentences_entailed, verdict.sentences_total) == (2, 2)
-    assert verdict.judge_model == RESPONSE_JUDGE_MODEL
-    # Independent literal: sha256 of the text alone, the binding the
-    # slice-1 validator recomputes for the narration (bind with no span).
-    assert verdict.bound_to == hashlib.sha256(CLEAN_NARRATION.encode()).hexdigest()
-    assert judged.duration_sec == 12
-    assert judged.review == model.Review(held=False, reason=None)
-
-    assert model.validate([_beat_record(claims, judged)], chunks_root=BOOKS_ROOT) == []
-
-
 #: The same story with one fact no claim states (a fifty-cent ticket).
 EMBELLISHED_NARRATION = (
     "Solomon Guggenheim's museum stands at 1071 Fifth Avenue, on the corner of "
@@ -399,72 +297,6 @@ EMBELLISHED_NARRATION = (
     "fifty cents."
 )
 EMBELLISHED_SECOND = "The building was finished in 1959, when a ticket cost fifty cents."
-
-
-def test_failing_sentence_reasks_p4_once_with_the_sentence_quoted_back():
-    """P5's one re-ask: the judge refuses a sentence, the AUTHOR is asked
-    once (a sync P4 call) to rewrite the narration with that sentence and
-    the judge's reason quoted back — still from the claim texts, never a
-    span — the rewrite passes the P4 code gate, and every sentence of it
-    is judged again; the round-two verdict is what comes out, bound to
-    the NEW text."""
-    unit = _real_unit()
-    claims = [_judged(unit, "c01", ADDRESS_CLAIM), _judged(unit, "c02", COMPLETED_CLAIM)]
-    story = _story(["c01", "c02"])
-    draft = _draft(EMBELLISHED_NARRATION, claims)
-    reason = "no claim states a ticket price"
-    mock = _armed_judge(
-        {
-            judge_narration.sentence_custom_id(draft, 0, 1): _sentence_verdict(True, "c01"),
-            judge_narration.sentence_custom_id(draft, 1, 1): _sentence_verdict(False, reason),
-            judge_narration.sentence_custom_id(draft, 0, 2): _sentence_verdict(True, "c01"),
-            judge_narration.sentence_custom_id(draft, 1, 2): _sentence_verdict(True, "c02"),
-        },
-        [_authored(CLEAN_NARRATION)],
-        judge_narration.sentences(EMBELLISHED_NARRATION),
-    )
-    recorder = _RecordingClient(mock)
-    events, sink = _sink_and_events()
-
-    judged = judge_narration.judge_narration(story, draft, claims, recorder, events=sink)
-
-    assert mock.calls == [
-        ("narration_judge", "P5"),
-        ("narration_judge", "P5"),
-        ("author", "P4"),
-        ("narration_judge", "P5"),
-        ("narration_judge", "P5"),
-    ]
-    revise_prompt = recorder.sync_calls[0]["prompt"]
-    assert EMBELLISHED_SECOND in revise_prompt
-    assert reason in revise_prompt
-    assert EMBELLISHED_NARRATION in revise_prompt
-    assert ADDRESS_CLAIM["text"] in revise_prompt
-    assert ADDRESS_CLAIM["span"] not in revise_prompt
-    assert "passed away" not in revise_prompt
-    assert [(c["role"], c["phase"]) for c in recorder.batch_calls] == [
-        ("narration_judge", "P5"),
-        ("narration_judge", "P5"),
-    ]
-    round_two = [custom_id for custom_id, _ in recorder.batch_calls[1]["prompts"]]
-    assert round_two == [
-        judge_narration.sentence_custom_id(draft, 0, 2),
-        judge_narration.sentence_custom_id(draft, 1, 2),
-    ]
-    assert (
-        "sentence_refused",
-        {"story_slug": story.story_slug, "attempt": 1, "sentence": EMBELLISHED_SECOND,
-         "reason": reason},
-    ) in events
-
-    narration = judged.narration
-    assert narration.text == CLEAN_NARRATION
-    assert (narration.verdict.sentences_entailed, narration.verdict.sentences_total) == (2, 2)
-    assert narration.verdict.bound_to == model.bind(CLEAN_NARRATION)
-    assert narration.author_model == RESPONSE_AUTHOR_MODEL
-    assert narration.flags == []
-    assert judged.duration_sec == 12
-    assert judged.review.held is False
 
 
 STILL_EMBELLISHED = (
@@ -477,210 +309,9 @@ STILL_EMBELLISHED_SECOND = (
 )
 
 
-def test_second_failure_holds_the_beat_not_the_claims():
-    """The spec's proving node: a sentence still refused after the one
-    P4 re-ask sets `narration.flags` and `review.held`, with the judge's
-    second reason. The claims are never touched — no P3 or P1 call, the
-    same JudgedClaim objects, the same claims_hash — and no third
-    narration call happens. The held narration is the rewrite, judged,
-    with its verdict bound to that text."""
-    unit = _real_unit()
-    claims = [_judged(unit, "c01", ADDRESS_CLAIM), _judged(unit, "c02", COMPLETED_CLAIM)]
-    before = [claim.model_copy(deep=True) for claim in claims]
-    story = _story(["c01", "c02"])
-    draft = _draft(EMBELLISHED_NARRATION, claims)
-    first_reason = "no claim states a ticket price"
-    second_reason = "no claim states what a ticket cost"
-    mock = _armed_judge(
-        {
-            judge_narration.sentence_custom_id(draft, 0, 1): _sentence_verdict(True, "c01"),
-            judge_narration.sentence_custom_id(draft, 1, 1): _sentence_verdict(
-                False, first_reason
-            ),
-            judge_narration.sentence_custom_id(draft, 0, 2): _sentence_verdict(True, "c01"),
-            judge_narration.sentence_custom_id(draft, 1, 2): _sentence_verdict(
-                False, second_reason
-            ),
-        },
-        [_authored(STILL_EMBELLISHED)],
-        judge_narration.sentences(EMBELLISHED_NARRATION),
-    )
-    events, sink = _sink_and_events()
-
-    judged = judge_narration.judge_narration(story, draft, claims, mock, events=sink)
-
-    assert mock.calls == [
-        ("narration_judge", "P5"),
-        ("narration_judge", "P5"),
-        ("author", "P4"),
-        ("narration_judge", "P5"),
-        ("narration_judge", "P5"),
-    ]
-    assert claims == before
-    assert not any(kind in ("claim_refused", "claim_dropped") for kind, _ in events)
-    assert [payload for kind, payload in events if kind == "sentence_refused"] == [
-        {"story_slug": story.story_slug, "attempt": 1, "sentence": EMBELLISHED_SECOND,
-         "reason": first_reason},
-        {"story_slug": story.story_slug, "attempt": 2, "sentence": STILL_EMBELLISHED_SECOND,
-         "reason": second_reason},
-    ]
-    held = [payload for kind, payload in events if kind == "beat_held"]
-    assert len(held) == 1
-    assert held[0]["story_slug"] == story.story_slug
-    assert held[0]["phase"] == "P5"
-
-    narration = judged.narration
-    assert narration.text == STILL_EMBELLISHED
-    assert narration.claims_hash == draft.claims_hash
-    assert (narration.verdict.sentences_entailed, narration.verdict.sentences_total) == (1, 2)
-    assert narration.verdict.bound_to == model.bind(STILL_EMBELLISHED)
-    assert narration.flags == [f"not_entailed: {STILL_EMBELLISHED_SECOND!r}: {second_reason}"]
-    assert judged.review.held is True
-    assert judged.review.reason == narration.flags[0]
-    assert held[0]["reason"] == judged.review.reason
-    # A held beat is still a VALID record — the review queue, not the
-    # validator, is what keeps it off the graph.
-    assert model.validate([_beat_record(claims, judged)], chunks_root=BOOKS_ROOT) == []
-
-
-def test_rewrite_failing_the_code_gate_holds_with_the_first_narration_judged():
-    """A P5 rewrite that trips the P4 code gate (here: a provenance leak)
-    is never judged — the gates stand between the author and the judge on
-    the re-ask exactly as they do on the first ask. The beat is held with
-    a `gate` flag beside the round-one `not_entailed` flag, and the
-    narration that comes out is the round-one text with its round-one
-    verdict, the only text a judge actually saw."""
-    unit = _real_unit()
-    claims = [_judged(unit, "c01", ADDRESS_CLAIM), _judged(unit, "c02", COMPLETED_CLAIM)]
-    story = _story(["c01", "c02"])
-    draft = _draft(EMBELLISHED_NARRATION, claims)
-    reason = "no claim states a ticket price"
-    mock = _armed_judge(
-        {
-            judge_narration.sentence_custom_id(draft, 0, 1): _sentence_verdict(True, "c01"),
-            judge_narration.sentence_custom_id(draft, 1, 1): _sentence_verdict(False, reason),
-            # No round-2 answers scripted: reaching them would raise
-            # MockScriptExhausted, so the pass proves the judge was not asked.
-        },
-        [_authored(LEAKING_NARRATION)],
-        judge_narration.sentences(EMBELLISHED_NARRATION),
-    )
-    events, sink = _sink_and_events()
-
-    judged = judge_narration.judge_narration(story, draft, claims, mock, events=sink)
-
-    assert mock.calls == [("narration_judge", "P5"), ("narration_judge", "P5"), ("author", "P4")]
-    narration = judged.narration
-    assert narration.text == EMBELLISHED_NARRATION
-    assert (narration.verdict.sentences_entailed, narration.verdict.sentences_total) == (1, 2)
-    assert narration.verdict.bound_to == model.bind(EMBELLISHED_NARRATION)
-    assert narration.flags == [
-        f"not_entailed: {EMBELLISHED_SECOND!r}: {reason}",
-        "gate: provenance_leak: 'The guide' reveals the narration was read from a book",
-    ]
-    assert judged.review.held is True
-    assert judged.review.reason == "; ".join(narration.flags)
-    refused = [payload for kind, payload in events if kind == "narration_refused"]
-    assert refused == [
-        {"story_slug": story.story_slug, "attempt": 2, "reasons": [narration.flags[1][6:]]}
-    ]
-    held = [payload for kind, payload in events if kind == "beat_held"]
-    assert held == [{"story_slug": story.story_slug, "phase": "P5",
-                     "reason": judged.review.reason}]
-
-
-def test_transport_failure_or_unreadable_answer_holds_the_beat():
-    """The same failure contract as P3: a truncated or empty completion,
-    a batch failure, or an unreadable answer holds the beat (`beat_held`,
-    then narrate.BeatHeld with the phase in progress) with no further
-    call; a programming error (unarmed estimate gate, missing script)
-    propagates as itself, never wrapped as a hold."""
-    import pytest
-
-    unit = _real_unit()
-    claims = [_judged(unit, "c01", ADDRESS_CLAIM), _judged(unit, "c02", COMPLETED_CLAIM)]
-    story = _story(["c01", "c02"])
-
-    # P4: narrate()'s own asks.
-    p4_scripts = {
-        "truncated": [
-            llm.MockAnswer(text='{"narration": "Solo', model_id=RESPONSE_AUTHOR_MODEL,
-                           stop_reason="max_tokens")
-        ],
-        "empty": [llm.MockAnswer(text="   ", model_id=RESPONSE_AUTHOR_MODEL)],
-        "unreadable": [llm.MockAnswer(text="Here you go: a lovely story.",
-                                      model_id=RESPONSE_AUTHOR_MODEL)],
-        "unreadable_redo": [_authored(LEAKING_NARRATION),
-                            llm.MockAnswer(text='{"text": "..."}', model_id=RESPONSE_AUTHOR_MODEL)],
-    }
-    for label, answers in p4_scripts.items():
-        events, sink = _sink_and_events()
-        mock = _armed_author(answers, claims)
-        with pytest.raises(narrate.BeatHeld) as held:
-            narrate.narrate(story, claims, mock, events=sink)
-        assert held.value.phase == "P4", label
-        assert held.value.story_slug == story.story_slug, label
-        holds = [payload for kind, payload in events if kind == "beat_held"]
-        assert holds == [{"story_slug": story.story_slug, "phase": "P4",
-                          "reason": held.value.reason}], label
-        assert len(mock.calls) == len(answers), label
-
-    _events, sink = _sink_and_events()
-    unarmed = llm.MockClient(sink, answers={"author": [_authored(CLEAN_NARRATION)]})
-    with pytest.raises(llm.EstimateNotPrinted):
-        narrate.narrate(story, claims, unarmed)
-    assert unarmed.calls == []
-    with pytest.raises(llm.MockScriptExhausted):
-        narrate.narrate(story, claims, _armed_author([], claims))
-
-    # P5: the judge round and the re-ask.
-    draft = _draft(EMBELLISHED_NARRATION, claims)
-    s0, s1 = (judge_narration.sentence_custom_id(draft, i, 1) for i in (0, 1))
-    p5_scripts = {
-        "batch_failure": ({s0: _sentence_verdict(True, "c01"),
-                           s1: llm.MockFailure(result_type="expired")}, []),
-        "truncated": ({s0: llm.MockAnswer(text='{"entailed": tr', model_id=RESPONSE_JUDGE_MODEL,
-                                           stop_reason="max_tokens"),
-                       s1: _sentence_verdict(True, "c02")}, []),
-        "unreadable_verdict": ({s0: llm.MockAnswer(text='{"verdict": "yes"}',
-                                                   model_id=RESPONSE_JUDGE_MODEL),
-                                s1: _sentence_verdict(True, "c02")}, []),
-        "unreadable_revise": ({s0: _sentence_verdict(True, "c01"),
-                               s1: _sentence_verdict(False, "no claim states a price")},
-                              [llm.MockAnswer(text="Sure!", model_id=RESPONSE_AUTHOR_MODEL)]),
-        "truncated_revise": ({s0: _sentence_verdict(True, "c01"),
-                              s1: _sentence_verdict(False, "no claim states a price")},
-                             [llm.MockAnswer(text='{"narration": "So', stop_reason="max_tokens",
-                                             model_id=RESPONSE_AUTHOR_MODEL)]),
-    }
-    for label, (batch_answers, author_answers) in p5_scripts.items():
-        events, sink = _sink_and_events()
-        mock = _armed_judge(batch_answers, author_answers,
-                            judge_narration.sentences(EMBELLISHED_NARRATION))
-        with pytest.raises(narrate.BeatHeld) as held:
-            judge_narration.judge_narration(story, draft, claims, mock, events=sink)
-        assert held.value.phase == "P5", label
-        assert held.value.story_slug == story.story_slug, label
-        holds = [payload for kind, payload in events if kind == "beat_held"]
-        assert holds == [{"story_slug": story.story_slug, "phase": "P5",
-                          "reason": held.value.reason}], label
-        assert "transport" in held.value.reason or "schema" in held.value.reason, label
-
-    _events, sink = _sink_and_events()
-    unarmed = llm.MockClient(sink, batch_answers={s0: _sentence_verdict(True, "c01"),
-                                                  s1: _sentence_verdict(True, "c02")})
-    with pytest.raises(llm.EstimateNotPrinted):
-        judge_narration.judge_narration(story, draft, claims, unarmed)
-    assert unarmed.calls == []
-    with pytest.raises(llm.MockScriptExhausted):
-        judge_narration.judge_narration(
-            story, draft, claims, _armed_judge({}, [], judge_narration.sentences(draft.text))
-        )
-
-
 def test_p4_and_p5_plans_price_the_real_prompts():
     """P4_PLAN (per story: the ask and the one redo, a ceiling) and P5_PLAN
-    (per sentence: judge, the author's revise ceiling, re-judge ceiling)
+    (per story: the check, the author's rewrite, the second check)
     carry the real prompt lengths, never a made-up overhead number; P4
     rows price as sync calls, P5 rows as batch."""
     import src.ingest.prompts as prompts
@@ -696,7 +327,7 @@ def test_p4_and_p5_plans_price_the_real_prompts():
         ("P4", "author"),
         ("P5", "narration_judge"),
     ]
-    assert p5[0].overhead_tokens == max(1, len(prompts.JUDGE_SENTENCE_PROMPT) // 4)
+    assert p5[0].overhead_tokens == max(1, len(prompts.CHECK_STORY_PROMPT) // 4)
     assert p5[1].overhead_tokens == max(1, len(prompts.NARRATE_REVISE_PROMPT) // 4)
     assert p5[2].overhead_tokens == p5[0].overhead_tokens
     assert all(r.calls_per_unit == 1 for r in [*p4, *p5])
@@ -706,9 +337,9 @@ def test_p4_and_p5_plans_price_the_real_prompts():
     assert [r.model_id for r in estimate.rows] == [
         "claude-opus-5",
         "claude-opus-5",
-        "claude-sonnet-5",
+        "claude-opus-5-5",
         "claude-opus-5",
-        "claude-sonnet-5",
+        "claude-opus-5-5",
     ]
     assert [r.batch for r in estimate.rows] == [False, False, True, False, True]
 
@@ -816,21 +447,16 @@ def test_sentences_keep_a_single_initial_with_its_name():
     ]
 
 
-def test_narration_lift_is_seven_words_because_seven_reached_the_listener():
-    """OWNER RULINGS 2026-09-13: on job 1 the narration "…an eccentric German
-    baroness named Hilla Rebay" carried the book's own seven-word phrase to
-    the listener under the eight-word rule, so the narration gate refuses a
-    run of NARRATION_LIFT_GATE_RUN = 7 words shared with any span. Six was
-    ruled first and measured on job 1's twenty beats: it refused 40% of
-    first-attempt narrations on ordinary phrases ("an avid collector of asian
-    art"); seven refused 20% and still catches the baroness. Six stays
-    ordinary phrasing. The validator's floor stays at eight."""
-    span = "at the behest of his art adviser, an eccentric German baroness named Hilla Rebay"
+def test_the_narration_gate_refuses_seven_plain_words():
+    """The narration gate refuses a run of NARRATION_LIFT_GATE_RUN = 7 shared
+    words that are not part of a name; six plain words are ordinary phrasing.
+    The validator's floor stays at eight."""
+    span = "he was a man who gave away nearly everything he ever owned"
     assert narrate.NARRATION_LIFT_GATE_RUN == 7
-    seven = "His adviser was an eccentric German baroness named Hilla Rebay, who steered him."
+    seven = "Guggenheim was a man who gave away nearly everything, people said."
     reasons = narrate.narration_gates(seven, [span])
     assert reasons and reasons[0].startswith("lift"), reasons
-    six = "She was an eccentric German baroness named Hilla, and she steered him."
+    six = "Guggenheim, a man who gave away nearly all he had, steered it."
     assert narrate.narration_gates(six, [span]) == []
 
 
@@ -842,15 +468,15 @@ def test_a_proper_name_shared_with_the_source_is_not_a_lift():
     A shared run whose words are a proper name (every word capitalized
     once the small joining words are set aside) is exempt from the
     narration lift, as an attributed quotation is. The book's own phrasing
-    in ordinary words is still a lift at seven."""
+    in plain words is still a lift at seven."""
     span = "the Museum of Non-Objective Painting on 54th St"
     named = "In 1939 Rebay ran the Museum of Non-Objective Painting for him."
     assert narrate.narration_gates(named, [span]) == []
     title_span = "Klimt's Portrait of Adele Bloch-Bauer I, bought for $135 million"
     titled = "Klimt's Portrait of Adele Bloch-Bauer I hangs upstairs."
     assert narrate.narration_gates(titled, [title_span]) == []
-    phrasing_span = "an avid collector of Asian art and a patron of many things"
-    phrasing = "He was an avid collector of Asian art and later sold it."
+    phrasing_span = "a quiet man who collected far more than he could ever show"
+    phrasing = "He was a quiet man who collected far more than he could show."
     reasons = narrate.narration_gates(phrasing, [phrasing_span])
     assert reasons and reasons[0].startswith("lift"), reasons
 
@@ -872,184 +498,7 @@ def test_the_narration_gate_measures_a_sentence_against_all_the_storys_spans():
     assert "unique collection" in reasons[0]
 
 
-def _named_story(slug: str, claim_ids: list[str]) -> group.Story:
-    return group.Story(
-        title=slug.replace("-", " ").title(),
-        story_slug=slug,
-        place="Guggenheim Museum",
-        new_poi=False,
-        lenses=["hidden_history"],
-        beat_type="anecdote",
-        enrichment=group.Enrichment(),
-        claim_ids=claim_ids,
-    )
-
-
-def test_every_narration_of_a_unit_is_judged_in_one_p5_round():
-    """Throughput (2026-09-19): `run.p5` judged story by story, so each one
-    bought its own P5 batch round — 49 rounds at a median 1.2 min, 1h18 of a
-    3h41 chunk (job 32d5c8de…). Sentence custom ids are keyed by the DRAFT's
-    own hash, so one round carries every story's sentences.
-    """
-    unit = _real_unit()
-    claims = [_judged(unit, "c01", ADDRESS_CLAIM), _judged(unit, "c02", COMPLETED_CLAIM)]
-    first = _draft(CLEAN_NARRATION, claims)
-    second = _draft(CLEAN_NARRATION, claims[:1])
-    mock = _armed_judge(
-        {
-            judge_narration.sentence_custom_id(first, 0, 1): _sentence_verdict(True, "c01"),
-            judge_narration.sentence_custom_id(first, 1, 1): _sentence_verdict(True, "c02"),
-            judge_narration.sentence_custom_id(second, 0, 1): _sentence_verdict(True, "c01"),
-            judge_narration.sentence_custom_id(second, 1, 1): _sentence_verdict(True, "c01"),
-        },
-        [],
-        CLEAN_SENTENCES,
-    )
-    recorder = _RecordingClient(mock)
-    items = [
-        ("key-a", _named_story("the-address", ["c01", "c02"]), first, claims),
-        ("key-b", _named_story("the-opening", ["c01"]), second, claims[:1]),
-    ]
-
-    judged, held = judge_narration.judge_narration_unit(items, recorder)
-
-    assert held == {}
-    assert sorted(judged) == ["key-a", "key-b"]
-    assert [(c["role"], c["phase"]) for c in recorder.batch_calls] == [("narration_judge", "P5")]
-    assert len(recorder.batch_calls[0]["prompts"]) == 4
-
-
-def test_a_failed_sentence_request_holds_its_story_not_the_others():
-    """The P5 collapse's blast radius. Per story, a `BatchFailure` raised
-    `BeatHeld` and `run.p5` caught it per story. With every story's sentences
-    in ONE round, holding the round would cost them all, so a per-request
-    failure holds only the story whose sentence died — and the caller gets it
-    back to queue, exactly as `run.p5` did with the exception.
-    """
-    unit = _real_unit()
-    claims = [_judged(unit, "c01", ADDRESS_CLAIM), _judged(unit, "c02", COMPLETED_CLAIM)]
-    first = _draft(CLEAN_NARRATION, claims)
-    second = _draft(CLEAN_NARRATION, claims[:1])
-    mock = _armed_judge(
-        {
-            judge_narration.sentence_custom_id(first, 0, 1): _sentence_verdict(True, "c01"),
-            judge_narration.sentence_custom_id(first, 1, 1): _sentence_verdict(True, "c02"),
-            judge_narration.sentence_custom_id(second, 0, 1): llm.MockFailure(
-                result_type="errored", error_message="boom"
-            ),
-            judge_narration.sentence_custom_id(second, 1, 1): _sentence_verdict(True, "c01"),
-        },
-        [],
-        CLEAN_SENTENCES,
-    )
-    events, sink = _sink_and_events()
-    story_b = _named_story("the-opening", ["c01"])
-    items = [
-        ("key-a", _named_story("the-address", ["c01", "c02"]), first, claims),
-        ("key-b", story_b, second, claims[:1]),
-    ]
-
-    judged, held = judge_narration.judge_narration_unit(items, mock, sink)
-
-    assert sorted(judged) == ["key-a"]
-    assert sorted(held) == ["key-b"]
-    held_story, held_claims, reason = held["key-b"]
-    assert held_story.story_slug == "the-opening"
-    assert [c.draft.claim_id for c in held_claims] == ["c01"]
-    assert "boom" in reason and "transport" in reason
-    assert [p["story_slug"] for k, p in events if k == "beat_held"] == ["the-opening"]
-
-
 # ── Judgments reach the narrator on their fact's line (ADR-0004) ────────────
-
-
-def test_a_claims_judgments_are_rendered_beside_it_for_p4_and_p5():
-    """P4 and P5 read the same lines, and P4's hash is over exactly those
-    lines. A claim without judgments renders as before."""
-    import src.ingest.prompts as prompts
-
-    unit = unit_mod.Unit(city="new_york", source_id="s", chunk="c",
-                         text="The building was completed in 1959.", as_of=2024,
-                         rights_basis="own_work")
-    plain = judge_claims.JudgedClaim(
-        draft=decompose.ClaimDraft(claim_id="c01", text="The building was completed in 1959.",
-                                   kind="event", source=unit.source("completed in 1959")),
-        verdict=model.Verdict(judge_model="j", entailed=True, bound_to="b"),
-    )
-    judged = plain.model_copy(update={"judgments": ("acclaimed",)})
-
-    assert narrate.resolved_claim_texts([plain]) == ["The building was completed in 1959."]
-    assert narrate.resolved_claim_texts([judged]) == [
-        "The building was completed in 1959. (Also called: acclaimed)"
-    ]
-    line = "- The building was completed in 1959. (Also called: acclaimed)"
-    assert line in prompts.render_narrate("P", "T", narrate.resolved_claim_texts([judged]))
-    assert line in prompts.render_judge_sentence("S.", narrate.resolved_claim_texts([judged]))
-    draft = narrate.draft_from("x.", [judged], "author")
-    assert draft.claims_hash == model.claims_hash([{
-        "text": plain.draft.text, "status": "resolved",
-        "sources": [{"judgments": ["acclaimed"]}],
-    }])
-
-
-def test_the_narrator_and_its_judge_are_told_what_an_also_called_word_is():
-    """Mutants: either rule removed."""
-    import src.ingest.prompts as prompts
-
-    voice = (
-        'A claim may end with "(Also called: ...)": those are judgments its sources make '
-        "about it. Use each as the source's own word, in the sentence that tells that claim "
-        '("a seminal work", never a paraphrase that says more), never saying who made them; '
-        "when they truly oppose each other (praised against derided), say opinion is divided "
-        "and never pick one; different words of praise are no disagreement: use one of them."
-        ' Never write the words "also called": a judgment is not a name.\n'
-        '- When a claim\'s own wording and its "(Also called: ...)" words truly oppose each '
-        "other, that is a disagreement too."
-    )
-    for rendered in (
-        prompts.NARRATE_PROMPT, prompts.NARRATE_REDO_PROMPT, prompts.NARRATE_REVISE_PROMPT
-    ):
-        assert voice in rendered
-        # Job B replay 2026-09-28: "seminal" became "paintings that shaped everything
-        # that came after them", and "was housed for decades" became "has been kept".
-        assert (
-            "Your own wording throughout, except a judgment, which keeps its source's word;"
-            in rendered
-        )
-        assert "- Keep each claim's time: what a claim says was so, say was so." in rendered
-    assert (
-        'A claim\'s "(Also called: ...)" words are judgments its sources make about it: a '
-        "sentence that uses one of them about that claim is entailed on that point, and so is "
-        "a sentence saying opinion on it is divided when its judgments truly oppose each other "
-        "(praised against derided)."
-        in prompts.JUDGE_SENTENCE_PROMPT
-    )
-    assert (
-        'A sentence that praises, ranks or dramatizes ("shaped everything that came after", '
-        '"ever since", "the finest") beyond the words a claim or its "(Also called: ...)" '
-        "list gives is not entailed: here a judgment is a fact, and a stronger one is a "
-        "different fact." in prompts.JUDGE_SENTENCE_PROMPT
-    )
-
-
-def test_older_phase_json_without_judgments_still_loads():
-    """A job resumed from P3 JSON written before ADR-0004 has no
-    `judgments` on its claims or sources; both default to empty."""
-    unit = unit_mod.Unit(city="new_york", source_id="s", chunk="c",
-                         text="The building was completed in 1959.", as_of=2024,
-                         rights_basis="own_work")
-    claim = judge_claims.JudgedClaim(
-        draft=decompose.ClaimDraft(claim_id="c01", text="The building was completed in 1959.",
-                                   kind="event", source=unit.source("completed in 1959")),
-        verdict=model.Verdict(judge_model="j", entailed=True, bound_to="b"),
-    )
-    raw = json.loads(claim.model_dump_json())
-    del raw["judgments"]
-    del raw["draft"]["source"]["judgments"]
-
-    loaded = judge_claims.JudgedClaim.model_validate(raw)
-
-    assert loaded.judgments == () and loaded.draft.source.judgments == []
 
 
 # ── The lift gate reads the source passage, not the cited span (2026-09-29) ─
@@ -1173,137 +622,100 @@ def test_the_writer_is_shown_the_books_own_phrases_before_it_writes():
     assert SPACESHIP in prompt.lower()
 
 
-def test_a_sentence_still_copying_after_the_rewrite_is_dropped_not_the_story():
-    """After its one rewrite, a narration that still copies loses only the sentences
-    that copy, when at least half of it is left; the story is kept. Mutant: the hold."""
+def _rewrites(*sentences: str) -> llm.MockAnswer:
+    return llm.MockAnswer(
+        text=json.dumps({"sentences": list(sentences)}), model_id=RESPONSE_AUTHOR_MODEL
+    )
+
+
+SECOND_TRY = (
+    "Critics were split on the building. "
+    f"Neighbors were not happy {SPACESHIP} nearby. "
+    "It opened in 1959, after both men had died."
+)
+
+
+def _tell_both(*answers: llm.MockAnswer):
     unit = _real_unit()
     claims = [_judged(unit, "c01", DERIDED), _judged(unit, "c02", NEIGHBORS)]
-    second = (
-        "Critics were split on the building. "
-        f"Neighbors were not happy {SPACESHIP} nearby. "
-        "It opened in 1959, after both men had died."
-    )
-    mock = _armed_author([_authored(COPIES_BOTH), _authored(second)], claims)
+    recorder = _RecordingClient(_armed_author(list(answers), claims))
     events, sink = _sink_and_events()
+    return lambda: narrate.narrate(
+        _story(["c01", "c02"]), claims, recorder, events=sink, passages=[unit.text]
+    ), recorder, events
 
-    draft = narrate.narrate(
-        _story(["c01", "c02"]), claims, mock, events=sink, passages=[unit.text]
+
+def test_only_the_sentence_that_still_copies_is_written_again_and_none_is_cut():
+    reworded = "The people next door were furious about the odd new shape."
+    tell, recorder, _events = _tell_both(
+        _authored(COPIES_BOTH), _authored(SECOND_TRY), _rewrites(reworded)
     )
+
+    draft = tell()
 
     assert draft.text == (
-        "Critics were split on the building. It opened in 1959, after both men had died."
+        f"Critics were split on the building. {reworded} "
+        "It opened in 1959, after both men had died."
     )
-    dropped = [p for k, p in events if k == "lift_sentences_dropped"]
-    assert dropped == [{"story_slug": "how-the-museum-came-to-be", "sentences": [
-        f"Neighbors were not happy {SPACESHIP} nearby."
-    ]}]
-    assert not [k for k, _ in events if k == "beat_held"]
+    asked = recorder.sync_calls[2]["prompt"]
+    assert f"1. Neighbors were not happy {SPACESHIP} nearby." in asked
+    assert f'copies: "{SPACESHIP}' in asked and "2. " not in asked.split("Write only those")[0]
 
 
-def test_a_rewrite_that_is_mostly_copied_still_holds_the_story():
-    """Dropping more than half of a narration would leave too little to tell: it is
-    held as before."""
+def test_a_phrase_copied_across_two_sentences_has_both_written_again():
+    """The copied run ends one sentence and opens the next, so neither holds all of it."""
+    book = "It was never loved by anyone at all. The people of the town wanted it gone at once."
+    text = "Nobody cared. Never loved by anyone at all. The people of the town agreed. It stayed."
     unit = _real_unit()
-    claims = [_judged(unit, "c01", DERIDED), _judged(unit, "c02", NEIGHBORS)]
-    mock = _armed_author([_authored(COPIES_BOTH), _authored(COPIES_BOTH)], claims)
+    claims = [_judged(unit, "c01", DERIDED)]
+    recorder = _RecordingClient(_armed_author(
+        [_rewrites("It had no admirers.", "Townsfolk felt the same.")], claims))
 
+    reworded, reasons = narrate.reword_copied(
+        lambda _k, _p: None, _story(["c01"]), recorder, text, claims, [book], ()
+    )
+
+    assert reasons == []
+    assert reworded == "Nobody cared. It had no admirers. Townsfolk felt the same. It stayed."
+
+
+def test_a_story_that_goes_on_copying_is_held_whole():
+    copying = f"Neighbors hated {SPACESHIP} there."
+    tell, recorder, events = _tell_both(
+        _authored(COPIES_BOTH), _authored(SECOND_TRY), _rewrites(copying), _rewrites(copying)
+    )
     with pytest.raises(narrate.BeatHeld):
-        narrate.narrate(_story(["c01", "c02"]), claims, mock, passages=[unit.text])
+        tell()
+    assert len(recorder.sync_calls) == 2 + narrate.REWORD_TRIES
+    assert events[-1][0] == "beat_held"
+
+
+def test_an_answer_without_one_sentence_for_each_asked_holds_the_story():
+    tell, _recorder, _events = _tell_both(
+        _authored(COPIES_BOTH), _authored(SECOND_TRY), _rewrites("One.", "Two.")
+    )
+    with pytest.raises(narrate.BeatHeld):
+        tell()
+
+
+@pytest.mark.parametrize(("text", "count"), [
+    ("Mr. and Mrs. John D. Rockefeller 3rd gave it. It opened.", 2),
+    ("Solomon R. Guggenheim built it.", 1),
+    ("It dates from 15 B.C. The Nile rose.", 2),
+    ("Was it plan A? Yes. \u201cIt was.\u201d Then he left.", 4),
+])
+def test_one_rule_says_where_a_sentence_ends(text, count):
+    """The verdict, the copying check and the book's sentences all read the same rule."""
+    assert len(model.sentence_bounds(text)) == count
+    assert judge_narration.sentences(text) == [
+        text[begin:end].strip() for begin, end in model.sentence_bounds(text)
+    ]
 
 
 #: CLEAN_NARRATION without its bare location line (OWNER RULING 2026-09-30).
 NO_ADDRESS_NARRATION = (
     "The building was finished in 1959, by which time both Wright and Guggenheim had died."
 )
-
-
-def _p5(entry: str, story, draft, claims, client, sink):
-    """Run P5 through `entry` — the one-story path or the per-unit path `run.p5` takes —
-    with the street-address check on, returning the story's JudgedNarration."""
-    if entry == "story":
-        return judge_narration.judge_narration(
-            story, draft, claims, client, events=sink, address_check=True
-        )
-    judged, held = judge_narration.judge_narration_unit(
-        [("k", story, draft, claims)], client, events=sink, address_check=True
-    )
-    assert held == {}
-    return judged["k"]
-
-
-@pytest.mark.parametrize("entry", ["story", "unit"])
-def test_a_bare_location_line_is_rewritten_out(entry):
-    """OWNER RULING 2026-09-30, the P5 check: a sentence voicing an address that an
-    address-only claim gives is refused IN CODE in round one, quoted back once, and a
-    clean rewrite replaces the narration. [undo: drop the address refusals from round
-    one → the bare location line stays → RED]"""
-    unit = _real_unit()
-    claims = [_judged(unit, "c01", ADDRESS_CLAIM), _judged(unit, "c02", COMPLETED_CLAIM)]
-    story = _story(["c01", "c02"])
-    draft = _draft(CLEAN_NARRATION, claims)
-    mock = _armed_judge(
-        {
-            judge_narration.sentence_custom_id(draft, 0, 1): _sentence_verdict(True, "c01"),
-            judge_narration.sentence_custom_id(draft, 1, 1): _sentence_verdict(True, "c02"),
-            judge_narration.sentence_custom_id(draft, 0, 2): _sentence_verdict(True, "c02"),
-        },
-        [_authored(NO_ADDRESS_NARRATION)],
-        judge_narration.sentences(CLEAN_NARRATION),
-    )
-    recorder = _RecordingClient(mock)
-    events, sink = _sink_and_events()
-
-    judged = _p5(entry, story, draft, claims, recorder, sink)
-
-    assert judged.narration.text == NO_ADDRESS_NARRATION
-    assert judged.review.held is False and judged.narration.flags == []
-    refused = [p for kind, p in events if kind == "sentence_refused"]
-    assert [p["sentence"] for p in refused] == [judge_narration.sentences(CLEAN_NARRATION)[0]]
-    assert refused[0]["reason"].startswith("street address: 1071 Fifth Avenue")
-    assert "street address" in recorder.sync_calls[0]["prompt"]
-
-
-@pytest.mark.parametrize("entry", ["story", "unit"])
-@pytest.mark.parametrize("failure", ["gate", "judge", "transport"])
-def test_a_failed_address_rewrite_keeps_the_first_narration_unheld(entry, failure):
-    """The fallback (learning: refusing output can be the regression): when ONLY the
-    address check asked for the rewrite, a rewrite that trips the code gate, that the
-    judge refuses, or whose re-judging dies in transport, never costs the story — the
-    round-one narration, which the judge
-    passed, comes out with its round-one verdict, unheld, and `address_kept` is logged.
-    [undo: route an address-only rewrite failure through the ordinary hold → held → RED]"""
-    unit = _real_unit()
-    claims = [_judged(unit, "c01", ADDRESS_CLAIM), _judged(unit, "c02", COMPLETED_CLAIM)]
-    story = _story(["c01", "c02"])
-    draft = _draft(CLEAN_NARRATION, claims)
-    answers = {
-        judge_narration.sentence_custom_id(draft, 0, 1): _sentence_verdict(True, "c01"),
-        judge_narration.sentence_custom_id(draft, 1, 1): _sentence_verdict(True, "c02"),
-    }
-    if failure == "judge":
-        answers[judge_narration.sentence_custom_id(draft, 0, 2)] = _sentence_verdict(
-            False, "no claim says who died"
-        )
-    if failure == "transport":
-        # The judge's round-two request dies: no `beat_held` may be logged for a story
-        # that is kept (the job report counts beat_held events as holds).
-        answers[judge_narration.sentence_custom_id(draft, 0, 2)] = llm.MockFailure(
-            result_type="errored", error_message="boom"
-        )
-    rewrite = LEAKING_NARRATION if failure == "gate" else NO_ADDRESS_NARRATION
-    mock = _armed_judge(answers, [_authored(rewrite)], judge_narration.sentences(CLEAN_NARRATION))
-    events, sink = _sink_and_events()
-
-    judged = _p5(entry, story, draft, claims, mock, sink)
-
-    assert judged.narration.text == CLEAN_NARRATION
-    assert (judged.narration.verdict.sentences_entailed,
-            judged.narration.verdict.sentences_total) == (2, 2)
-    assert judged.narration.verdict.bound_to == model.bind(CLEAN_NARRATION)
-    assert judged.review.held is False and judged.narration.flags == []
-    assert not [p for kind, p in events if kind == "beat_held"]
-    kept = [p for kind, p in events if kind == "address_kept"]
-    assert [(p["story_slug"], p["why"]) for p in kept] == [(story.story_slug, failure)]
 
 
 def test_a_double_escaped_character_in_the_authors_answer_is_decoded():
@@ -1320,27 +732,16 @@ def test_a_double_escaped_character_in_the_authors_answer_is_decoded():
     assert narrate.parse_narration(json.dumps({"narration": "A \\u12 tail."})) == "A \\u12 tail."
 
 
-@pytest.mark.parametrize("entry", ["story", "unit"])
-def test_every_sentence_prompt_tells_the_judge_the_place(entry):
-    """Both P5 paths hand the story's place to the sentence judge (job-B replay r3: "Here
-    the museum…" refused for not naming the museum). [undo: drop `story.place` from
-    either render_judge_sentence call → RED]"""
-    unit = _real_unit()
-    claims = [_judged(unit, "c01", ADDRESS_CLAIM), _judged(unit, "c02", COMPLETED_CLAIM)]
-    story = _story(["c01", "c02"])
-    draft = _draft(NO_ADDRESS_NARRATION, claims)
-    mock = _armed_judge(
-        {judge_narration.sentence_custom_id(draft, 0, 1): _sentence_verdict(True, "c02")},
-        [],
-        judge_narration.sentences(NO_ADDRESS_NARRATION),
-    )
-    recorder = _RecordingClient(mock)
-    _events, sink = _sink_and_events()
-    if entry == "story":
-        judge_narration.judge_narration(story, draft, claims, recorder, events=sink)
-    else:
-        judge_narration.judge_narration_unit([("k", story, draft, claims)], recorder, sink)
-    [batch] = recorder.batch_calls
-    assert all(
-        f"The narration is told at {story.place}:" in prompt for _id, prompt in batch["prompts"]
-    )
+def test_what_is_left_of_an_answers_json_is_refused():
+    reasons = narrate.narration_gates('She founded a museum of her own."}', [])
+    assert reasons and reasons[0].startswith("stray")
+    assert narrate.narration_gates('It was called "the finest in town."', []) == []
+
+
+def test_a_story_about_a_book_may_say_the_book():
+    told = "He brought out a comic history in 1809, and the book became folklore."
+    claims = ["Washington Irving published a comic history of New York in 1809."]
+    assert narrate.narration_gates(told, [], (), claims) == []
+    assert narrate.narration_gates(told, [], (), ["The club opened in 1871."])
+    named = "He brought out a history, and Lonely Planet likes it."
+    assert narrate.narration_gates(named, [], ("Lonely Planet",), claims)

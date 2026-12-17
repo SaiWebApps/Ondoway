@@ -1,16 +1,16 @@
 """Cross-book matching check — does the book engine fold the same fact from two books into
 one, without losing facts, good stories or the listener's patience? $0, credential-free.
 
-Two steps around a scratch folder that one or more `make ingest-job` runs filled:
+Two steps around a scratch folder that a `make ingest-stories` run filled:
 
-  build  Read the folder (the fact list, every job's phase files, events and review queue)
-         and write what a checker reads, one file per question:
-           merges.json        every fact the engine folded into an existing one, or found
-                              already said by several existing facts, with each book's
-                              passage: "is this really the same fact?"
-           lost.json          every story that is not playing (folded away, held or left
-                              out), its facts and where each went: "how interesting was
-                              it, and did a detail get lost?"
+  build  Read the folder (the fact list, the last stories job's phase files and events, and
+         its review queue) and write what a checker reads, one file per question:
+           merges.json        every group of facts the engine took for one fact, with the
+                              wording it kept and each book's passage: "is this really the
+                              same fact?"
+           lost.json          every story that is not playing (joined to another, told
+                              elsewhere, waiting or left out), its facts and where each
+                              went: "how interesting was it, and did a detail get lost?"
            places.json        every place with a playing story, its facts, and the places
                               within walking distance with theirs: "which facts repeat?"
            review.json        every story the engine parked for a person to review:
@@ -54,7 +54,7 @@ sys.path.insert(0, str(REPO_ROOT))
 
 from scripts.ingest_job import _PrintingStore, story_fate_rows
 from scripts.ingest_richness import safe_out
-from src.ingest import city_files, jobs, model
+from src.ingest import city_files, jobs
 from src.tour.claim_dedup import (
     CLAIM_DEDUP_THRESHOLD,
     MIN_SHARED_TOKENS,
@@ -67,8 +67,9 @@ from src.tour.routing import haversine_m
 
 #: Places this close are reachable on one walk: a fact told at both is a repeat.
 NEARBY_RADIUS_M: float = 800.0
-#: Facts told twice at one place, after matching.
-SAME_PLACE_REPEATS_MAX: int = 0
+#: Facts told twice at one place, across the whole test: a match the engine misses is
+#: told twice, and a few are accepted.
+SAME_PLACE_REPEATS_MAX: int = 5
 #: Facts told at two nearby places, across the whole test.
 NEARBY_REPEATS_MAX: int = 2
 #: Merges the owner reads in one sitting, and how many of the checker's "fine" ones are
@@ -89,13 +90,22 @@ REVIEW_NEEDLESS_SHARE_MAX: float = 0.5
 
 
 @dataclass(frozen=True)
-class JobView:
-    id: str
+class BookView:
+    """One book a stories job wrote from."""
+
     book: str
     chunk_dir: Path
     chunks: list[str] | None
+
+
+@dataclass(frozen=True)
+class JobView:
+    """The stories job under test, with the books it read."""
+
+    id: str
     snap: jobs.IngestJob
     events: list[tuple[str, dict]]
+    books: list[BookView]
 
 
 @dataclass(frozen=True)
@@ -104,7 +114,7 @@ class Sandbox:
     books_root: Path
     records: list[dict]
     pois: list[dict]
-    jobs: list[JobView]
+    job: JobView
     held: list[dict]
 
 
@@ -140,163 +150,85 @@ def final_attempt_events(events: Sequence[Any]) -> list[tuple[str, dict]]:
 
 
 def load_sandbox(data_root: Path, city: str, books_root: Path | None = None) -> Sandbox:
-    """Everything the engine left in `{data_root}/{city}/`, jobs in the order they ran."""
+    """Everything the engine left in `{data_root}/{city}/`: the last stories job there, the
+    books it read, the fact list it wrote and what it queued."""
     city_dir = Path(data_root) / city
     books = Path(books_root) if books_root is not None else REPO_ROOT / "Books"
     jobs_dir = city_dir / "jobs"
     store = _PrintingStore(jobs_dir)
-    views: list[JobView] = []
-    job_ids = sorted(p.parent.name for p in jobs_dir.glob("*/job.json"))
-    for job_id in job_ids:
-        snap, meta = store.restore(job_id)
-        source = meta["source"]
-        chunk_dir = Path(source.get("chunk_dir") or "")
-        views.append(JobView(
-            id=job_id, book=chunk_dir.name, chunk_dir=chunk_dir, chunks=source.get("chunks"),
-            snap=snap, events=final_attempt_events(snap.events),
-        ))
-    views.sort(key=lambda v: (v.snap.created_at or "", v.id))
+    snaps = [store.restore(p.parent.name)[0] for p in sorted(jobs_dir.glob("*/job.json"))]
+    stories_jobs = [snap for snap in snaps if snap.source.kind == "facts"]
+    if not stories_jobs:
+        raise SystemExit(f"no stories job under {jobs_dir}: run make ingest-stories first")
+    snap = max(stories_jobs, key=lambda job: (job.created_at or "", job.id))
+    sources = {job.id: job.source for job in snaps}
+    job = JobView(
+        id=snap.id, snap=snap, events=final_attempt_events(snap.events),
+        books=[
+            BookView(Path(sources[i].chunk_dir or "").name, Path(sources[i].chunk_dir or ""),
+                     sources[i].chunks)
+            for i in snap.source.jobs or []
+        ],
+    )
+    held_path = city_dir / "held" / f"{snap.id}.jsonl"
     held = [
         json.loads(line)
-        for path in sorted((city_dir / "held").glob("*.jsonl"))
-        for line in path.read_text(encoding="utf-8").splitlines()
+        for line in (held_path.read_text(encoding="utf-8").splitlines()
+                     if held_path.is_file() else [])
         if line.strip()
     ]
     poi_path = city_dir / "poi-raw.json"
     pois = json.loads(poi_path.read_text(encoding="utf-8")) if poi_path.is_file() else []
     return Sandbox(
         city=city, books_root=books, records=city_files.load(city_dir).engine_records,
-        pois=pois, jobs=views, held=held,
+        pois=pois, job=job, held=held,
     )
-
-
-def _passage(box: Sandbox, source: Mapping[str, Any]) -> str:
-    """A source's book passage: the span it carries, else recovered from the chapter."""
-    if source.get("span"):
-        return str(source["span"])
-    chunk = box.books_root / box.city / source["source_id"] / f"{source['chunk']}.txt"
-    try:
-        fields = {k: v for k, v in source.items() if k in model.Source.model_fields}
-        return model.Source.model_validate(fields).recover(chunk.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return ""
-
-
-def _claim_in(box: Sandbox, beat_id: str, claim_id: str, text: str) -> tuple[dict, dict] | None:
-    """The record and claim an event names: by id, else by its text in that beat (a merge
-    can re-number a claim)."""
-    for record in box.records:
-        if record.get("beat_id") != beat_id:
-            continue
-        claims = record.get("claims") or []
-        found = next((c for c in claims if c.get("claim_id") == claim_id), None)
-        found = found or next((c for c in claims if c.get("text") == text), None)
-        if found is not None:
-            return record, found
-    return None
-
-
-def _existing(box: Sandbox, beat_id: str, claim_id: str, text: str, new_span: str) -> dict:
-    """An existing fact as the checker sees it: its books and passages, the new one aside."""
-    hit = _claim_in(box, beat_id, claim_id, text)
-    if hit is None:
-        return {"book": "", "fact": text, "passages": []}
-    _record, claim = hit
-    sources = [s for s in claim.get("sources") or [] if _passage(box, s) != new_span]
-    return {
-        "book": ", ".join(dict.fromkeys(s["source_id"] for s in sources)),
-        "fact": claim.get("text", text),
-        "passages": [_passage(box, s) for s in sources],
-    }
-
-
-def _place_of(box: Sandbox, beat_id: str) -> str:
-    record = next((r for r in box.records if r.get("beat_id") == beat_id), None)
-    return record.get("poi_name", "") if record else beat_id.split("/")[1]
 
 
 # ── Build: what the checker reads ───────────────────────────────────────────
 
 
+def _matches(box: Sandbox) -> list[dict]:
+    return [data for message, data in box.job.events if message == "facts_matched"]
+
+
 def merge_items(box: Sandbox) -> list[dict]:
-    """Every fact a job folded into an existing fact (`same`, a conflict kept or a newer
-    value), and every fact it found already said by existing facts (`covered`)."""
-    items: list[dict] = []
-    for job in box.jobs:
-        for message, data in job.events:
-            if message not in ("merge_folded", "merge_covered"):
-                continue
-            span = data.get("span", "")
-            new = {"book": job.book, "fact": data.get("text", ""), "passage": span}
-            if message == "merge_folded":
-                kind = data.get("outcome", "same")
-                existing = [_existing(box, data["existing_beat_id"], data["existing_claim_id"],
-                                      data.get("existing_text", ""), span)]
-                place = _place_of(box, data["existing_beat_id"])
-            else:
-                kind = "covered"
-                covered_by = data.get("covered_by") or []
-                existing = [_existing(box, c["beat_id"], c["claim_id"], c.get("text", ""), span)
-                            for c in covered_by]
-                place = _place_of(box, covered_by[0]["beat_id"]) if covered_by else ""
-            items.append({
-                "id": f"{job.id}:{data.get('story_slug')}:{data.get('claim_id')}",
-                "kind": kind, "place": place, "new": new, "existing": existing,
-            })
-    return items
-
-
-def _went_to(job: JobView) -> dict[tuple[str, str], list[str]]:
-    """Per (story, claim): the existing facts the merge put it with."""
-    out: dict[tuple[str, str], list[str]] = {}
-    for message, data in job.events:
-        key = (data.get("story_slug", ""), data.get("claim_id", ""))
-        if message == "merge_folded":
-            out[key] = [data.get("existing_text", "")]
-        elif message == "merge_covered":
-            out[key] = [c.get("text", "") for c in data.get("covered_by") or []]
-    return out
-
-
-_FOLDED_WHY = "every fact matched a story already there"
+    """Every group of facts the job took for one fact, with what it kept."""
+    return [
+        {
+            # Numbered: a place is matched twice, so one telling can open two groups.
+            "id": f"{box.job.id}:{n}:{found['told'][0]['story']}",
+            "kind": found["relation"], "place": found["place"], "kept": found["plays"],
+            "why": found["why"],
+            "told": [
+                {"book": t["book"], "fact": t["text"], "passage": t["span"]}
+                for t in found["told"]
+            ],
+        }
+        for n, found in enumerate(_matches(box), 1)
+    ]
 
 
 def lost_items(box: Sandbox) -> list[dict]:
-    """Every story a job produced that is not playing, with each of its facts, the book
-    passage it came from, and where the merge put it."""
-    items: list[dict] = []
-    for job in box.jobs:
-        fates = story_fate_rows(job.snap, job.events)
-        judged = (job.snap.phases.get("P3") or {}).get("judged") or {}
-        stories = (job.snap.phases.get("P3") or job.snap.phases.get("P2") or {}).get("stories")
-        titles = {
-            (unit, s.get("story_slug")): s.get("title", "")
-            for unit, listed in (stories or {}).items() for s in listed
+    """Every story a book gave that is not playing under its own name, with each of its
+    facts, the book passage it came from, and the wording told in its place."""
+    went = {
+        told["text"]: found["plays"] or "the books disagree"
+        for found in _matches(box) for told in found["told"]
+    }
+    return [
+        {
+            "id": f"{box.job.id}:{row['key']}", "book": row["facts"][0]["book"],
+            "story_slug": row["story_slug"], "title": row["title"], "place": row["place"],
+            "fate": row["fate"], "why": row["reason"] or row["fate"].replace("_", " "),
+            "facts": [
+                {"fact": f["text"], "passage": f["span"],
+                 "went_to": went.get(f["text"], "")}
+                for f in row["facts"]
+            ],
         }
-        went = _went_to(job)
-        held_reason = {
-            r.get("beat_id"): (r.get("review") or {}).get("reason") or "" for r in box.records
-        }
-        for row in fates.rows:
-            if row["fate"] == "written":
-                continue
-            slug = row["story_slug"]
-            facts = []
-            for claim in judged.get(row["unit"], {}).get(slug, []):
-                draft = claim.get("draft") or {}
-                facts.append({
-                    "fact": draft.get("text", ""),
-                    "passage": (draft.get("source") or {}).get("span", ""),
-                    "went_to": went.get((slug, draft.get("claim_id", "")), []),
-                })
-            why = {"folded": _FOLDED_WHY, "held": held_reason.get(row["beat_id"], "")}.get(
-                row["fate"], row["reason"] or "")
-            items.append({
-                "id": f"{job.id}:{row['unit']}:{slug}", "book": job.book, "story_slug": slug,
-                "title": titles.get((row["unit"], slug), ""), "place": row["place"],
-                "fate": row["fate"], "why": why, "facts": facts,
-            })
-    return items
+        for row in story_fate_rows(box.job.snap) if row["fate"] != "written"
+    ]
 
 
 def _coords(pois: Sequence[Mapping[str, Any]]) -> dict[str, tuple[float, float]]:
@@ -311,14 +243,14 @@ def _coords(pois: Sequence[Mapping[str, Any]]) -> dict[str, tuple[float, float]]
 
 
 def _playing_stories(box: Sandbox) -> dict[str, list[dict]]:
-    """Per place, the stories a tour plays: not held, superseded facts left out."""
+    """Per place, the stories a tour plays: not held."""
     by_place: dict[str, list[dict]] = {}
     for record in box.records:
         if (record.get("review") or {}).get("held"):
             continue
         facts = [
             {"ref": f"{record['beat_id']}#{c['claim_id']}", "fact": c.get("text", "")}
-            for c in record.get("claims") or [] if c.get("status") != "superseded"
+            for c in record.get("claims") or []
         ]
         if facts:
             by_place.setdefault(record.get("poi_name", ""), []).append(
@@ -403,7 +335,6 @@ def book_words(chunk_dir: Path, chunks: Sequence[str] | None = None) -> int:
 def build(box: Sandbox, out: Path) -> dict[str, int]:
     """Write every checker file into `out`; returns how many items each holds."""
     packets = place_packets(box)
-    produced = sum(len(story_fate_rows(j.snap, j.events).rows) for j in box.jobs)
     files: dict[str, Any] = {
         "merges": merge_items(box),
         "lost": lost_items(box),
@@ -411,9 +342,9 @@ def build(box: Sandbox, out: Path) -> dict[str, int]:
         "review": review_items(box),
         "word-repeats": word_repeats(packets),
         "facts": {
-            "test_words": sum(book_words(j.chunk_dir, j.chunks) for j in box.jobs),
-            "stories_produced": produced,
-            "books": [j.book for j in box.jobs],
+            "test_words": sum(book_words(b.chunk_dir, b.chunks) for b in box.job.books),
+            "stories_produced": len(story_fate_rows(box.job.snap)),
+            "books": [b.book for b in box.job.books],
         },
     }
     for name, data in files.items():
@@ -566,9 +497,9 @@ def _owner_page(merges: Sequence[Mapping], merge_labels: Mapping, lost: Sequence
     for item in merges:
         label = merge_labels.get(item["id"]) or {}
         lines.append(f"### {item['id']} — {item['place']}")
-        lines.append(f"- {item['new']['book']}: \"{item['new']['passage']}\"")
-        for e in item["existing"]:
-            lines.append(f"- {e['book']}: \"{' / '.join(e['passages']) or e['fact']}\"")
+        for told in item["told"]:
+            lines.append(f"- {told['book']}: \"{told['passage'] or told['fact']}\"")
+        lines.append(f"- Kept: {item['kept'] or 'nothing, until you decide'}")
         lines.append(f"- The engine treated these as {item['kind']}. Checker: "
                      f"{label.get('verdict', 'unsure')} — {label.get('why', '')}")
         lines.append("")

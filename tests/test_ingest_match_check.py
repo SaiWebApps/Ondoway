@@ -1,8 +1,7 @@
-"""Tests for scripts/ingest_match_check.py — the cross-book matching check.
+"""Tests for scripts/ingest_match_check.py: the cross-book matching check.
 
-Every test builds a small scratch folder by hand: two book chapters, a place list with
-coordinates, the engine's fact list, and one finished job's phase files, events and review
-queue, shaped the way the engine leaves them on disk. No model, no network, no spend.
+The build step reads a scratch folder a real stories job left behind: the two small books of
+tests/test_ingest_write.py, matched and written on the mock client. No network, no spend.
 """
 
 from __future__ import annotations
@@ -15,191 +14,43 @@ import pytest
 
 import scripts.ingest_job as ingest_job
 import scripts.ingest_match_check as check
-from src.ingest import model
-
-CITY = "new_york"
-LP = "lonely-planet-new-york-city"
-FROMMERS = "frommers-nyc-2024"
-LP_CHUNK = "chunk-07-upper-east-side"
-FR_CHUNK = "chunk-05-ch05-uptown"
-
-LP_TEXT = (
-    "Frank Lloyd Wright designed the Guggenheim, a spiral of white concrete. "
-    "The museum opened in 1959, six months after Wright died. "
-    "The Met holds more than two million works of art."
-)
-FR_TEXT = (
-    "Wright's spiral museum finally opened its doors in 1959. "
-    "Wright, the architect, designed the whole building as one ramp. "
-    "A ticket cost fifty cents on opening day."
-)
+from tests import test_ingest_write as city_tests
 
 GUGG = "Solomon R. Guggenheim Museum"
 MET = "Metropolitan Museum of Art"
-FRICK = "Frick Collection"
-POIS = [
-    {"name": GUGG, "latitude": 40.7830, "longitude": -73.9590},
-    {"name": MET, "name_variations": ["The Met"], "latitude": 40.7794, "longitude": -73.9632},
-    {"name": FRICK, "latitude": 40.7712, "longitude": -73.9673},
-]
-
-
-def _source(book: str, chunk: str, text: str, span: str) -> dict:
-    start = text.index(span)
-    byte_span, sha = model.span_pointer(text, start, start + len(span))
-    return {"source_id": book, "chunk": chunk, "byte_span": list(byte_span), "sha256": sha,
-            "as_of": 2023, "rights_basis": "owned_copy", "stated_value": None, "judgments": []}
-
-
-def _lp(span: str) -> dict:
-    return _source(LP, LP_CHUNK, LP_TEXT, span)
-
-
-def _fr(span: str) -> dict:
-    return _source(FROMMERS, FR_CHUNK, FR_TEXT, span)
-
-
-def _claim(claim_id: str, text: str, sources: list[dict], status: str = "resolved") -> dict:
-    return {"claim_id": claim_id, "text": text, "kind": "event", "status": status,
-            "sources": sources}
-
-
-def _record(beat_id: str, place: str, title: str, claims: list[dict], held: bool = False):
-    return {"beat_id": beat_id, "poi_name": place, "story_slug": beat_id.rsplit("/", 1)[-1],
-            "title": title, "beat_type": "anecdote", "claims": claims,
-            "narration": {"text": f"{title}."}, "review": {"held": held, "reason": None}}
-
-
-ORIGINS = "new_york/solomon-r-guggenheim-museum/origins"
-RAMP = "new_york/solomon-r-guggenheim-museum/ramp"
-MET_ID = "new_york/metropolitan-museum-of-art/fr-met"
-FRICK_ID = "new_york/frick-collection/held-one"
-
-
-def _judged(claim_id: str, text: str, span: str) -> dict:
-    return {"draft": {"claim_id": claim_id, "text": text, "kind": "event",
-                      "source": {**_fr(span), "span": span}},
-            "verdict": {"judge_model": "j", "entailed": True, "bound_to": "x"},
-            "judgments": []}
 
 
 @pytest.fixture
 def sandbox(tmp_path) -> dict:
-    """A scratch folder after a Lonely Planet job and then a Frommer's job."""
-    books = tmp_path / "Books" / CITY
-    for book, chunk, text in ((LP, LP_CHUNK, LP_TEXT), (FROMMERS, FR_CHUNK, FR_TEXT)):
-        (books / book).mkdir(parents=True)
-        (books / book / f"{chunk}.txt").write_text(text, encoding="utf-8")
-        (books / book / "manifest.json").write_text(
-            json.dumps({"chunks": [{"filename": f"{chunk}.txt"}]}), encoding="utf-8")
-    root = tmp_path / "data-ingest"
-    city_dir = root / CITY
-    city_dir.mkdir(parents=True)
-    (city_dir / "poi-raw.json").write_text(json.dumps(POIS), encoding="utf-8")
-    records = [
-        _record(ORIGINS, GUGG, "How the museum came to be", [
-            _claim("c01", "Frank Lloyd Wright designed the Guggenheim.",
-                   [_lp("Frank Lloyd Wright designed the Guggenheim")]),
-            _claim("c02", "The Guggenheim opened in 1959.",
-                   [_lp("The museum opened in 1959"), _fr("finally opened its doors in 1959")]),
-            _claim("c03", "Wright died before the opening.", [_lp("six months after Wright died")],
-                   status="superseded"),
-        ]),
-        _record(RAMP, GUGG, "The ramp", [
-            _claim("c01", "The Guggenheim's doors opened in 1959.",
-                   [_lp("The museum opened in 1959")]),
-        ]),
-        _record(MET_ID, MET, "The Met's collection", [
-            _claim("c01", "The Met holds over two million works.",
-                   [_lp("The Met holds more than two million works of art")]),
-        ]),
-        _record(FRICK_ID, FRICK, "Held at the Frick", [
-            _claim("c01", "A ticket cost fifty cents.", [_fr("A ticket cost fifty cents")]),
-        ], held=True),
-    ]
-    (city_dir / "beats.json").write_text("[]", encoding="utf-8")
-    (city_dir / "claims.json").write_text(json.dumps(
-        [{"row_id": None, "row_hash": None, "record": r} for r in records]), encoding="utf-8")
-
-    store = ingest_job._PrintingStore(city_dir / "jobs")
-    job = store.create(city=CITY, source={"kind": "book", "chunk_dir": str(books / FROMMERS),
-                                          "chunks": [FR_CHUNK]},
-                       as_of=2024, rights_basis="owned_copy")
-    (store.job_dir(job.id)).mkdir(parents=True)
-    (store.job_dir(job.id) / "job.json").write_text(json.dumps({
-        "id": job.id, "city": CITY, "as_of": 2024, "rights_basis": "owned_copy",
-        "source": {"kind": "book", "chunk_dir": str(books / FROMMERS), "chunks": [FR_CHUNK]},
-        "created_at": None,
-    }), encoding="utf-8")
-    stories = [
-        {"story_slug": "fr-gugg", "place": GUGG, "title": "Opening day", "beat_type": "anecdote"},
-        {"story_slug": "fr-met", "place": MET, "title": "The Met's collection",
-         "beat_type": "anecdote"},
-        {"story_slug": "fr-ticket", "place": GUGG, "title": "Fifty cents",
-         "beat_type": "anecdote"},
-    ]
-    judged = {
-        "fr-gugg": [
-            _judged("c01", "Wright's museum opened in 1959.", "finally opened its doors in 1959"),
-            _judged("c02", "Wright designed the building as one ramp.",
-                    "designed the whole building as one ramp"),
-        ],
-        "fr-met": [],
-        "fr-ticket": [_judged("c01", "A ticket cost fifty cents.", "A ticket cost fifty cents")],
-    }
-    store.set_phase(job.id, "P3", {"stories": {"u1": stories}, "judged": {"u1": judged}})
-    store.set_phase(job.id, "P6", {"new": [MET_ID]})
-    store.set_phase(job.id, "P7", {"beats_path": str(city_dir / "beats.json"), "written": 1})
-    for message, data in (
-        ("merge_folded", {"story_slug": "fr-gugg", "claim_id": "c01",
-                          "text": "Wright's museum opened in 1959.",
-                          "span": "finally opened its doors in 1959", "outcome": "same",
-                          "existing_beat_id": ORIGINS, "existing_claim_id": "c02",
-                          "existing_text": "The Guggenheim opened in 1959."}),
-        ("merge_covered", {"story_slug": "fr-gugg", "claim_id": "c02",
-                           "text": "Wright designed the building as one ramp.",
-                           "span": "designed the whole building as one ramp",
-                           "covered_by": [{"beat_id": ORIGINS, "claim_id": "c01",
-                                           "text": "Frank Lloyd Wright designed the Guggenheim."}
-                                          ]}),
-        ("merge_absorbed", {"story_slug": "fr-gugg", "place": GUGG}),
-        ("beat_held", {"story_slug": "fr-ticket", "phase": "P4", "reason": "lift: copied"}),
-    ):
-        store.append_event(job.id, "info", message, data=data)
-    held_dir = city_dir / "held"
-    held_dir.mkdir()
-    (held_dir / f"{job.id}.jsonl").write_text(json.dumps({
-        "item_id": "item-1", "job_id": job.id, "city": CITY, "kind": "new_place",
-        "story_slug": "held-one", "place": FRICK, "reason": "a place not on the list",
-        "shown": {"claims": ["A ticket cost fifty cents."], "narration": "Fifty cents."},
-        "held_back": {"claims": 1},
-    }) + "\n", encoding="utf-8")
-    return {"root": root, "books": tmp_path / "Books", "job": job.id}
+    """A scratch folder after two book jobs and the stories job over them. The books
+    disagree on the opening, so it waits for a person and neither story tells it."""
+    folder = tmp_path / "data" / city_tests.CITY
+    city = city_tests.City(tmp_path, store=ingest_job._PrintingStore(folder / "jobs"))
+    clash = {**city_tests.OPENING, "relation": "conflict", "values": ["1931", "1932"]}
+    job = city.run(groups=[clash], told=[city_tests.A_ALONE, city_tests.B_TEXT], checks=[
+        city_tests.PASSING[0],
+        (city_tests.B_KEY, city_tests.B_TEXT, city_tests.B_FACTS[1:], 1, []),
+    ])
+    assert job.status == "committed", job.error
+    for job_id in (*city.book_jobs, job.id):
+        city.store.write_job_file(city.store.get(job_id), {}, folder)
+    (folder / "poi-raw.json").write_text(json.dumps(
+        [{"name": city_tests.PLACE, "latitude": 40.78, "longitude": -73.95}]), encoding="utf-8")
+    return {"root": tmp_path / "data", "books": tmp_path / "Books", "job": job.id}
 
 
 def _load(sandbox) -> check.Sandbox:
-    return check.load_sandbox(sandbox["root"], CITY, sandbox["books"])
+    return check.load_sandbox(sandbox["root"], city_tests.CITY, sandbox["books"])
 
 
 # ── What the build step writes for the checker ─────────────────────────────
 
 
-def test_every_fold_and_every_covered_claim_is_a_merge_item_with_both_books_passages(sandbox):
-    items = {i["kind"]: i for i in check.merge_items(_load(sandbox))}
-
-    same = items["same"]
-    assert same["place"] == GUGG
-    assert same["new"] == {"book": FROMMERS, "fact": "Wright's museum opened in 1959.",
-                           "passage": "finally opened its doors in 1959"}
-    assert same["existing"] == [{"book": LP, "fact": "The Guggenheim opened in 1959.",
-                                 "passages": ["The museum opened in 1959"]}]
-
-    covered = items["covered"]
-    assert covered["new"]["fact"] == "Wright designed the building as one ramp."
-    assert covered["existing"] == [{"book": LP, "fact": "Frank Lloyd Wright designed the "
-                                    "Guggenheim.",
-                                    "passages": ["Frank Lloyd Wright designed the Guggenheim"]}]
-    assert len({i["id"] for i in check.merge_items(_load(sandbox))}) == 2
+def test_every_matched_group_shows_both_books_passages_and_what_was_kept(sandbox):
+    [item] = check.merge_items(_load(sandbox))
+    assert (item["kind"], item["place"], item["kept"]) == ("conflict", city_tests.PLACE, None)
+    assert [(t["book"], t["passage"]) for t in item["told"]] == [
+        ("book-a", city_tests.A_SPANS[0]), ("book-b", city_tests.B_SPANS[0])]
 
 
 def _event(kind: str, message: str, **data):
@@ -207,82 +58,74 @@ def _event(kind: str, message: str, **data):
 
 
 def test_a_phase_run_again_on_resume_counts_only_its_last_run():
-    """The first attempt's merge ran and its save was refused; the resume ran the merge
-    again. Only the second run's fold counts; the first attempt's earlier phases stay."""
+    """The first attempt died in the story check; the resume ran the check again. Only the
+    second run's refusal counts; the first attempt's earlier phases stay."""
     events = [
         _event("info", "cost_estimate"),
-        *(_event("phase", p) for p in ("P0", "P1", "P2", "P3")),
-        _event("info", "beat_held", phase="P4"),
-        _event("phase", "P4"), _event("phase", "P5"),
-        _event("info", "merge_folded", claim_id="first-try"),
-        _event("phase", "P6"),
-        _event("error", "the validator refused the file"),
+        _event("info", "facts_matched"), _event("phase", "MATCH"), _event("phase", "P4"),
+        _event("info", "sentence_refused", sentence="first try"),
+        _event("error", "the provider went away"),
         _event("info", "cost_estimate"),
-        _event("info", "merge_folded", claim_id="second-try"),
-        _event("phase", "P6"), _event("phase", "P7"),
+        _event("info", "sentence_refused", sentence="second try"),
+        _event("phase", "P5"), _event("phase", "P7"),
     ]
 
     kept = check.final_attempt_events(events)
 
-    folds = [data["claim_id"] for message, data in kept if message == "merge_folded"]
-    assert folds == ["second-try"]
-    assert ("beat_held", {"phase": "P4"}) in kept
+    assert [d["sentence"] for m, d in kept if m == "sentence_refused"] == ["second try"]
+    assert [m for m, _d in kept].count("facts_matched") == 1
 
 
-def test_every_story_that_is_not_playing_is_a_lost_item_and_written_ones_are_not(sandbox):
-    items = {i["story_slug"]: i for i in check.lost_items(_load(sandbox))}
+def test_a_story_that_is_not_playing_is_a_lost_item_and_written_ones_are_not(sandbox):
+    box = _load(sandbox)
+    assert check.lost_items(box) == []
+    written = box.job.snap.phases["P7"]["written"]
+    del written[city_tests.A_KEY]
+    box.job.snap.phases["MATCH"]["settled"].append(
+        {"event": "story_joined", "key": city_tests.A_KEY, "into": "the-ship-models"})
 
-    assert set(items) == {"fr-gugg", "fr-ticket"}
-    gugg = items["fr-gugg"]
-    assert gugg["fate"] == "folded" and gugg["book"] == FROMMERS and gugg["place"] == GUGG
-    assert [c["fact"] for c in gugg["facts"]] == [
-        "Wright's museum opened in 1959.", "Wright designed the building as one ramp."]
-    assert gugg["facts"][0]["passage"] == "finally opened its doors in 1959"
-    assert gugg["facts"][0]["went_to"] == ["The Guggenheim opened in 1959."]
-    assert gugg["facts"][1]["went_to"] == ["Frank Lloyd Wright designed the Guggenheim."]
-    assert items["fr-ticket"]["fate"] == "left_out" and items["fr-ticket"]["why"] == "lift: copied"
+    [item] = check.lost_items(box)
+
+    assert (item["story_slug"], item["fate"], item["why"]) == (
+        "the-heiress", "joined", "joined the-ship-models")
+    assert [f["fact"] for f in item["facts"]] == city_tests.A_FACTS
+    assert [f["went_to"] for f in item["facts"]] == ["the books disagree", "", ""]
 
 
 def test_a_place_packet_lists_its_playing_facts_and_neighbours_within_the_radius(sandbox):
-    packets = {p["place"]: p for p in check.place_packets(_load(sandbox), radius_m=800)}
+    box = _load(sandbox)
+    box.pois.append({"name": "Ferry House", "latitude": 40.785, "longitude": -73.95})
+    other = json.loads(json.dumps(box.records[0]))
+    box.records.append({**other, "poi_name": "Ferry House", "beat_id": "new_york/f/s"})
 
-    assert set(packets) == {GUGG, MET}  # the Frick's only story is held: nothing plays there
-    gugg = packets[GUGG]
-    facts = [f["fact"] for s in gugg["stories"] for f in s["facts"]]
-    assert "Wright died before the opening." not in facts  # superseded: never told
-    assert f"{ORIGINS}#c02" in [f["ref"] for s in gugg["stories"] for f in s["facts"]]
-    assert [n["place"] for n in gugg["neighbours"]] == [MET]
-    assert 400 < gugg["neighbours"][0]["metres"] < 800
+    packets = {p["place"]: p for p in check.place_packets(box, radius_m=800)}
 
-
-def test_the_word_check_counts_same_place_repeats_the_way_the_engine_matches_facts(sandbox):
-    found = check.word_repeats(check.place_packets(_load(sandbox), radius_m=800))
-
-    pairs = {frozenset((r["a"], r["b"])) for r in found["same_place"]}
-    assert frozenset((f"{ORIGINS}#c02", f"{RAMP}#c01")) in pairs
-    assert found["nearby"] == []
+    here = packets[city_tests.PLACE]
+    facts = [f["fact"] for s in here["stories"] for f in s["facts"]]
+    assert sorted(facts) == sorted([*city_tests.A_FACTS[1:], *city_tests.B_FACTS[1:]])
+    assert [n["place"] for n in here["neighbours"]] == ["Ferry House"]
+    assert 400 < here["neighbours"][0]["metres"] < 800
 
 
-def test_every_queued_item_is_a_review_item(sandbox):
-    items = check.review_items(_load(sandbox))
+def test_the_word_check_finds_a_fact_told_twice_at_one_place():
+    packet = {"place": "P", "neighbours": [], "stories": [{"facts": [
+        {"ref": "a#1", "fact": "The museum opened its doors to visitors in 1959."},
+        {"ref": "b#1", "fact": "The museum opened its doors to visitors during 1959."},
+        {"ref": "b#2", "fact": "A ticket cost fifty cents."},
+    ]}]}
+    found = check.word_repeats([packet])
+    assert [(r["a"], r["b"]) for r in found["same_place"]] == [("a#1", "b#1")]
 
-    assert [(i["kind"], i["place"], i["facts"]) for i in items] == [
-        ("new_place", FRICK, ["A ticket cost fifty cents."])]
 
-
-def test_a_settled_item_is_not_in_the_review_pile(sandbox):
-    """A story the job already settled (here left out) is counted as a lost story,
-    not as review work."""
-    held = sandbox["root"] / CITY / "held" / f"{sandbox['job']}.jsonl"
+def test_only_an_item_that_needs_a_person_is_review_work(sandbox):
+    held = sandbox["root"] / city_tests.CITY / "held" / f"{sandbox['job']}.jsonl"
+    [item] = [json.loads(line) for line in held.read_text().splitlines()]
     with held.open("a", encoding="utf-8") as fh:
-        fh.write(json.dumps({
-            "item_id": "item-2", "job_id": sandbox["job"], "city": CITY,
-            "kind": "narration_held", "story_slug": "fr-ticket", "place": GUGG,
-            "reason": "lift: copied", "shown": {"claims": ["A ticket cost fifty cents."]},
-            "held_back": {"claims": 1}, "default": {"applied": "left_out"},
-        }) + "\n")
+        fh.write(json.dumps({**item, "item_id": "settled",
+                             "default": {"applied": "left_out"}}) + "\n")
 
-    assert [i["id"] for i in check.review_items(_load(sandbox))] == ["item-1"]
+    assert [(i["id"], i["kind"]) for i in check.review_items(_load(sandbox))] == [
+        (item["item_id"], "facts_disagree")]
 
 
 def test_build_refuses_to_write_book_text_inside_the_repository_outside_data_ingest(sandbox):
@@ -297,8 +140,9 @@ def test_build_writes_one_file_per_check_and_the_test_size(sandbox, tmp_path):
     for name in ("merges", "lost", "places", "review", "word-repeats", "facts"):
         assert (out / f"{name}.json").is_file(), name
     facts = json.loads((out / "facts.json").read_text())
-    assert facts["test_words"] == len(FR_TEXT.split())
-    assert facts["stories_produced"] == 3
+    assert facts["test_words"] == sum(len(text.split()) for _y, text in city_tests.BOOKS.values())
+    assert facts["stories_produced"] == 2
+    assert facts["books"] == ["book-a", "book-b"]
 
 
 # ── What the tally reports ──────────────────────────────────────────────────
@@ -358,15 +202,19 @@ def test_the_lost_story_list_is_the_most_interesting_first_and_flags_a_lost_deta
     assert check.lost_bar(items, labels, {"s0": "lost"}).status == "fail"
 
 
-def test_repeats_fail_on_one_same_place_pair_or_more_than_two_nearby_and_count_each_pair_once():
+def test_a_few_repeats_at_one_place_pass_and_each_pair_counts_once():
     places = [{"place": GUGG, "stories": [{"facts": [{"ref": "g/a#c01"}, {"ref": "g/b#c01"}]}]},
               {"place": MET, "stories": [{"facts": [{"ref": "m/a#c01"}]}]}]
     nearby = {GUGG: [{"a": "g/a#c01", "b": "m/a#c01"}], MET: [{"a": "m/a#c01", "b": "g/a#c01"}]}
     assert check.repeat_bar(places, nearby).status == "pass"
     assert "nearby=1" in check.repeat_bar(places, nearby).detail
 
-    same = {GUGG: [{"a": "g/a#c01", "b": "g/b#c01"}]}
-    assert check.repeat_bar(places, same).status == "fail"
+    facts = [{"ref": f"g/{i}#c01"} for i in range(7)]
+    one_place = [{"place": GUGG, "stories": [{"facts": facts}]}]
+    for pairs, status in ((check.SAME_PLACE_REPEATS_MAX, "pass"),
+                          (check.SAME_PLACE_REPEATS_MAX + 1, "fail")):
+        same = {GUGG: [{"a": "g/0#c01", "b": f"g/{i}#c01"} for i in range(1, pairs + 1)]}
+        assert check.repeat_bar(one_place, same).status == status
 
     many = {GUGG: [{"a": "g/a#c01", "b": f"m/{i}#c01"} for i in range(3)]}
     assert check.repeat_bar(places, many).status == "fail"

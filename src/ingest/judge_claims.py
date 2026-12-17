@@ -15,7 +15,7 @@ model id the RESPONSE reported, never the configured one.
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping, Sequence
-from typing import NoReturn
+from typing import Literal, NoReturn
 
 from pydantic import BaseModel, ConfigDict
 
@@ -54,6 +54,10 @@ P3_OMISSIONS_EXPECTED_OUTPUT_TOKENS: int = 2_000
 #: `-{claim_id}-jN` must fit the Batch API's 64-character limit.
 _CUSTOM_ID_KEY_CAP = 48
 
+#: How sure a fact is, which decides how a story may say it: plainly; with its time, since
+#: it was true once and is different now; as a tale that may not have happened; as a film's
+#: or a book's story; or with both views, since real sources disagree.
+FactLabel = Literal["fact", "changed", "legend", "fiction", "disputed"]
 
 
 class JudgedClaim(BaseModel):
@@ -63,18 +67,31 @@ class JudgedClaim(BaseModel):
 
     draft: ClaimDraft
     verdict: model.Verdict
-    #: The judgment words the claim's OTHER sources make that its text does
-    #: not carry (`model.claim_judgments`), shown to P4/P5 beside the text
-    #: (ADR-0004). Empty for a claim fresh from P3; `run.judged_of_beat`
-    #: fills it for a rerun.
-    judgments: tuple[str, ...] = ()
+    #: The other books that say exactly the same thing, found when the facts of a place
+    #: are matched (`match`). Empty for a claim fresh from P3.
+    also_told_by: tuple[model.Source, ...] = ()
+    #: The book's year, when the fact was true then and may be over now: it is told as of
+    #: that year. Facts written before the look-up step carry it; a look-up clears it
+    #: (`lookups.settled`). None for a fact that can be told as it stands.
+    dated: int | None = None
+    #: Where a correction came from and when it was looked up (`lookups`), for a fact its
+    #: book gets wrong. Its text is then the correction, not what the book says.
+    corrected_from: tuple[str, ...] = ()
+    corrected_on: str | None = None
+    #: How sure the fact is, set by its look-up (`lookups`); "fact" until one says otherwise.
+    label: FactLabel = "fact"
+
+    @property
+    def sources(self) -> tuple[model.Source, ...]:
+        """Every book that states the claim, its own first."""
+        return (self.draft.source, *self.also_told_by)
 
 
 #: The P3 cost-estimate plan, priced PER CLAIM (estimate it over the
 #: claims' texts): the first judge call, the author's restate, the
 #: re-judge, and the second look at a refused claim as written. The last
 #: three rows are a CEILING — every claim is priced as if refused once;
-#: run.REASK_RATES weights them by the measured refusal rate.
+#: the rates in `pricing.BOOK_PLAN` weigh them by the measured refusal rate.
 P3_PLAN: tuple[llm.PhaseCall, ...] = (
     llm.PhaseCall(
         phase="P3",

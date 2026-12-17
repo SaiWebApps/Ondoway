@@ -297,13 +297,15 @@ def test_group_prompt_carries_the_owners_tie_break():
 
 
 def test_p4_and_p5_schemas_stay_in_the_structured_output_subset():
-    """Slice 5: the narration schema (one string) and the sentence verdict
-    schema (a boolean and a sentence) stay inside the same subset as the
+    """Slice 5: the narration schema (one string) and the story check's
+    flags stay inside the same subset as the
     P1-P3 schemas, and the facade re-exports every P4/P5 name."""
     _walk_schema(prompts.P4_NARRATION_SCHEMA)
-    _walk_schema(prompts.P5_VERDICT_SCHEMA)
+    _walk_schema(prompts.P5_FLAGS_SCHEMA)
+    _walk_schema(prompts.MATCH_SCHEMA)
     assert list(prompts.P4_NARRATION_SCHEMA["properties"]) == ["narration"]
-    assert list(prompts.P5_VERDICT_SCHEMA["properties"]) == ["entailed", "reason"]
+    flag = prompts.P5_FLAGS_SCHEMA["properties"]["flags"]["items"]
+    assert list(flag["properties"]) == ["sentence", "why", "kind"]
 
     bad_schema = copy.deepcopy(prompts.P4_NARRATION_SCHEMA)
     bad_schema["properties"]["narration"]["minLength"] = 1
@@ -314,24 +316,24 @@ def test_p4_and_p5_schemas_stay_in_the_structured_output_subset():
         "NARRATE_PROMPT",
         "NARRATE_REDO_PROMPT",
         "NARRATE_REVISE_PROMPT",
-        "JUDGE_SENTENCE_PROMPT",
+        "CHECK_STORY_PROMPT",
         "P4_NARRATION_SCHEMA",
-        "P5_VERDICT_SCHEMA",
+        "P5_FLAGS_SCHEMA",
         "render_narrate",
         "render_narrate_redo",
         "render_narrate_revise",
-        "render_judge_sentence",
+        "render_check_story",
     ):
         assert name in prompts.__all__, name
 
 
 def test_narration_prompts_carry_the_voice_rules_and_quote_refusals_back():
     """The P4 prompt tells the author the narration rules CONTEXT.md pins
-    (every sentence from a claim, no book, no framing, own wording) and
+    (every sentence from a claim, no book, no framing, the exact meaning) and
     carries the claim texts and nothing else; the redo and revise prompts
     quote every reason / refused sentence back verbatim and refuse to
-    render with nothing to fix; the P5 prompt carries one sentence and the
-    claims. Every slot is substituted by str.replace, so a claim text
+    render with nothing to fix; the P5 prompt carries the whole story, its claims
+    and the book's words. Every slot is substituted by str.replace, so a claim text
     with braces survives."""
     claims = ["The museum opened in 1959.", "Wright designed it {in his 80s}."]
     ask = prompts.render_narrate("Guggenheim Museum", "How it came to be", claims)
@@ -339,7 +341,8 @@ def test_narration_prompts_carry_the_voice_rules_and_quote_refusals_back():
         "Every sentence states something one of the claims says",
         "Never mention a book, a guide, an author",
         '"imagine", "picture", "envision"',
-        "Your own wording throughout",
+        "Keep each claim's exact meaning",
+        "Say a simple fact simply",
     ):
         assert rule in ask, rule
     assert "Guggenheim Museum" in ask and "How it came to be" in ask
@@ -369,10 +372,14 @@ def test_narration_prompts_carry_the_voice_rules_and_quote_refusals_back():
     with pytest.raises(ValueError):
         prompts.render_narrate_revise("P", "T", claims, "x", [])
 
-    judge = prompts.render_judge_sentence("The museum opened in 1959.", claims)
-    assert "Sentence:\nThe museum opened in 1959." in judge
-    assert "- Wright designed it {in his 80s}." in judge
-    assert "{sentence}" not in judge and "{claims}" not in judge
+    check = prompts.render_check_story(
+        "Guggenheim Museum", "How it came to be",
+        [(claim, ["its words", "more words"]) for claim in claims], "It opened. {It} stands.",
+    )
+    assert check.endswith("Narration:\nIt opened. {It} stands.")
+    assert "- Wright designed it {in his 80s}.\n  book's words: its words / more words" in check
+    assert '"here", "this place" and "the museum" name Guggenheim Museum' in check
+    assert "{claims}" not in check and "{narration}" not in check and "{title}" not in check
 
 
 def test_no_live_client_in_this_file():
@@ -412,79 +419,6 @@ def test_no_live_client_in_this_file():
                 assert forbidden_env_var not in sub.value, (
                     "this file must never read ANTHROPIC_API_KEY"
                 )
-
-
-def test_p6_prompt_defines_same_as_containment_and_names_only_existing_claims():
-    """Slice 10's Guggenheim replay (2026-09-18): in both runs the merge
-    judge folded "this 1959 masterpiece" (a claim about walking the ramps)
-    into "completed in 1959" and "begins on the top floor" into Wright's
-    INTENDED route — `same` on a shared date or word, which silently drops
-    the new claim's content (a fold keeps the existing text). And in run 1 it
-    named another claim of the NEW story as a match, which no answer can
-    express. The rules now say `same` means the existing claim states
-    everything the new claim states, that sharing an element is not sharing
-    a fact, and that existing_claim_id only ever names a listed claim — with
-    a worked example from outside every calibration and replay place."""
-    for rendered in (prompts.MERGE_PROMPT, prompts.MERGE_REDO_PROMPT):
-        assert "states EVERYTHING the new claim states" in rendered
-        assert "sharing a date, a name, a place or a word is not sharing a fact" in rendered
-        assert "never another claim of the new story" in rendered
-        assert "Eiffel Tower" in rendered  # the worked example: not a New York place
-        assert "Guggenheim" not in rendered
-
-
-def test_p6_merge_schema_stays_in_the_structured_output_subset_and_prompt_pins_the_rules():
-    """Slice 6: the merge judge's answer schema lives inside the same
-    structured-output subset as P1-P5's, with the story and claim verdict
-    enums pinned; the prompt carries the non-negotiable rule that a newer
-    source is never right by default, shows the judge claim texts with
-    kinds, years and stated values and never a span; the redo prompt quotes
-    the refused answer and every problem back and refuses to render with
-    none. All reached through the facade."""
-    _walk_schema(prompts.P6_MERGE_SCHEMA)
-    assert prompts.P6_MERGE_SCHEMA["properties"]["story"]["enum"] == ["same", "new", "supersedes"]
-    item = prompts.P6_MERGE_SCHEMA["properties"]["claims"]["items"]
-    assert item["properties"]["verdict"]["enum"] == [
-        "new", "same", "conflict", "updated", "covered", "partly"
-    ]
-    assert prompts.STORY_VERDICTS == ("same", "new", "supersedes")
-    assert prompts.CLAIM_VERDICTS == (
-        "new", "same", "conflict", "updated", "covered", "partly"
-    )
-    assert "A newer source is never right by default" in prompts.MERGE_PROMPT
-
-    new_claims = [
-        {"claim_id": "c01", "text": "The building was finished in 1959.", "kind": "event",
-         "as_of": 2024}
-    ]
-    existing = [
-        {
-            "handle": "b1",
-            "title": "Y",
-            "claims": [
-                {"claim_id": "c02", "text": "Finished in 1959.", "kind": "event",
-                 "status": "resolved", "as_of": [2023], "stated_values": ["1959"]}
-            ],
-        }
-    ]
-    rendered = prompts.render_merge("Guggenheim Museum", "The building", new_claims, existing)
-    for slot in ("{place}", "{title}", "{new_claims}", "{existing}"):
-        assert slot not in rendered
-    assert "- c01 [event, 2024]: The building was finished in 1959." in rendered
-    assert 'beat b1 "Y":' in rendered
-    assert "  - b1.c02 [event, resolved, 2023]: Finished in 1959. (stated: 1959)" in rendered
-    assert "holds no beat at this place" in prompts.render_merge("P", "T", new_claims, [])
-
-    redo = prompts.render_merge_redo(
-        "Guggenheim Museum", "The building", new_claims, existing, '{"story": "same"}', ["p1", "p2"]
-    )
-    assert '{"story": "same"}' in redo
-    assert "- p1" in redo and "- p2" in redo
-    assert "The building was finished in 1959." in redo
-    with pytest.raises(ValueError):
-        prompts.render_merge_redo("P", "T", new_claims, existing, "{}", [])
-    with pytest.raises(ValueError):
-        prompts.render_merge_redo("P", "T", new_claims, existing, "{}", ["  "])
 
 
 def test_the_claim_judge_reads_the_whole_passage_and_only_refuses_what_it_contradicts():
@@ -602,47 +536,6 @@ def test_the_claim_judge_writes_its_reason_before_its_verdict():
     assert judge_prompts._VERDICT_SHAPE in prompts.JUDGE_CLAIM_PROMPT
 
 
-def test_the_merge_prompt_separates_an_update_over_time_from_a_disagreement():
-    """A newer book replaces an older fact only for a value that changes over time;
-    two books that disagree about a fixed fact, or name a style or look differently,
-    never make the newer one win."""
-    rules = prompts.MERGE_PROMPT
-    assert '"updated"' in rules and '"conflict"' in rules
-    assert "changes over time" in rules
-    assert "beaux-arts" in rules  # two names for one style are two descriptions
-    assert "never \"updated\" or \"conflict\"" in rules
-
-
-def test_the_merge_prompt_names_a_claim_that_repeats_part_of_another():
-    """A new claim that states an existing claim's fact and adds more is "partly": it
-    keeps its own story, told without the part already told."""
-    rules = prompts.MERGE_PROMPT
-    assert '"partly" when an existing claim states part of what the new claim states' in rules
-    assert (
-        '"Gustave Eiffel\'s company built the tower, completing it in 1889." is "partly"'
-        in rules
-    )
-
-
-def test_the_merge_prompt_defines_covered_with_an_example_from_another_city():
-    """Owner ruling 2026-09-21: `covered` — no single claim states everything
-    but two or more TOGETHER do, same values — named by every handle joined
-    with "+", never for shared words, never over a differing value (that is
-    `conflict`), no values quoted. The worked example is Eiffel, never the
-    Guggenheim, so calibration cannot score a copy of it."""
-    rules = prompts.MERGE_PROMPT
-    assert '"covered" when no single claim states everything' in rules
-    assert "TOGETHER state everything the new claim states, with the same values" in rules
-    assert 'joined by "+"' in rules
-    assert '"conflict" or "updated" with that claim, never' in rules
-    assert (
-        '"The wrought-iron Eiffel Tower was completed in 1889." is "covered"' in rules
-    )
-    assert "Guggenheim" not in rules
-    assert "covered" in prompts.P6_MERGE_SCHEMA["properties"]["claims"]["items"][
-        "properties"]["verdict"]["enum"]
-
-
 def test_p1_keeps_the_passages_own_judgments_in_the_claim():
     """Owner ruling (2026-09-24, option a): a judgment the passage makes about
     what a claim describes — its importance, size, quality or reputation —
@@ -677,47 +570,6 @@ def test_p1_keeps_the_passages_own_judgments_in_the_claim():
         rule = rule[: rule.index("\n\n")]
         leaked = set(re.findall(r"[a-z]+", rule.lower())) & lost_words
         assert not leaked, f"the rule's examples name measured words: {sorted(leaked)}"
-
-
-def test_the_merge_judge_lists_judgments_and_decides_on_the_facts():
-    """Owner ruling 2026-09-24: a judgment of importance, size, quality or
-    reputation is part of what a claim states. Job B folded Frommer's "a
-    seminal work by El Greco" into "displays works by El Greco", and a prompt
-    rule ("a claim that adds one is new") failed live (b4a741d: "iconic"
-    folded `same`, the word dropped). ADR-0003: the judge decides on the facts
-    alone and LISTS every judgment, verbatim, in `judgments`; code keeps it.
-    The worked example stays in Paris, and no measured word, no El Greco and
-    no seminal appear in the rules, so calibration cannot score a copy.
-    Mutants: the facts-alone clause removed, the `judgments` field
-    description removed, the Eiffel example turned back to "new"."""
-    import re
-
-    measured = {"seminal", "huge", "beloved", "masterpiece", "transporting", "exquisite",
-                "famed", "stunning", "delirious", "insipid", "terrific", "excellent",
-                "iconic", "acclaimed"}
-    for rendered in (prompts.MERGE_PROMPT, prompts.MERGE_REDO_PROMPT):
-        assert "with the same values, its judgments set aside - even when" in rendered
-        assert "with the same values, its judgments set aside: name every one" in rendered
-        assert (
-            'A measured or ranked size ("the tallest", "400 feet", "the largest in the city") '
-            "is a fact, never a judgment: it can conflict." in rendered
-        )
-        assert (
-            '"judgments" lists, word for word as the new claim says them, the new claim\'s '
-            "judgments of importance, size, quality or reputation, and is empty when it "
-            "makes none" in rendered
-        )
-        assert "decide every verdict on the facts alone" in rendered
-        assert 'list every judgment in "judgments" - the merge keeps it' in rendered
-        assert (
-            '"The celebrated Eiffel Tower was completed in 1889." is "same" with '
-            'judgments ["celebrated"]' in rendered
-        )
-        assert 'adds one is "new"' not in rendered
-        assert '"judgments": []' in rendered  # the shape
-        assert "El Greco" not in rendered
-        words = set(re.findall(r"[a-z]+", rendered.lower()))
-        assert not words & measured, sorted(words & measured)
 
 
 def test_the_restate_never_credits_a_judgment_to_the_book():
@@ -758,51 +610,6 @@ def test_the_narrator_says_no_street_address_unless_the_story_is_about_it():
         assert "Fifth Ave" not in rendered.split("Claims:")[0]
 
 
-def test_a_conflict_is_two_values_for_the_same_thing():
-    """Job-B replays r1-r3 (2026-09-30): 19 `conflict` answers over 9 distinct claims, and
-    three were about DIFFERENT things — another category ("the largest museum in the city"
-    vs "the largest single-site attraction"), another place (a temporary home vs the
-    house), a narrower location ("Gallery 760" inside "the American Collection"). A
-    conflict on a present-tense fact SUPERSEDES the older claim, so each lost a true fact
-    from the narration. The rule: conflict = two values for the SAME thing about the same
-    subject, so an updated count still conflicts (the judge noted 2026-09-30 that more
-    than 3 million implies more than 2 million, so "both can be true" would have made
-    that update "new"); a different thing is "new". The worked examples stay in Paris.
-    Mutant: the rule removed."""
-    for rendered in (prompts.MERGE_PROMPT, prompts.MERGE_REDO_PROMPT):
-        assert "two values for the same thing about the same subject" in rendered
-        assert (
-            "a different thing - another category, another place or another time, or a "
-            "broader or narrower location - are no conflict" in rendered
-        )
-        assert '"The Louvre is the most visited museum in Paris."' in rendered
-        assert '"The Louvre is the largest museum in Paris."' in rendered
-        assert (
-            '"The Louvre holds 615,000 objects." gives two values for a count, which changes '
-            'over time: "updated"' in rendered
-        )
-        for nyc in ("Met", "Frick", "Gallery 760", "Fifth Ave"):
-            assert nyc not in rendered.split("Answer as JSON")[0], nyc
-
-
-def test_a_judgment_several_claims_share_is_said_once_over_them():
-    """Job-B replays r2-r3 (2026-10-01): the Frick's "Three Vermeers" beat said "a seminal
-    work" four times in a row — "a seminal work by Bellini. There is a seminal work by
-    Hans Holbein here as well…" — because the rule put each judgment "in the sentence that
-    tells that claim". Every word sourced, no longer a person talking. The rule now lets
-    one word cover every claim that carries it. Mutant: the sentence removed."""
-    claims = ["The collection includes a seminal work by Bellini. (Also called: seminal)"]
-    for rendered in (
-        prompts.render_narrate("P", "T", claims),
-        prompts.render_narrate_redo("P", "T", claims, "x", ["framing: 'x'"]),
-        prompts.render_narrate_revise("P", "T", claims, "A.", [("A.", "no")]),
-    ):
-        assert (
-            "When several claims carry the same word, say it once over all of them" in rendered
-        )
-        assert "never claim by claim" in rendered
-
-
 def test_a_lift_redo_keeps_the_names_and_judgment_words_and_rewords_around_them():
     """Job-B replay r3 (2026-10-01): most lift refusals quote a claim's own wording, which
     is the book's ("El Greco's brooding landscape of Toledo"); the redo reworded it AND
@@ -813,59 +620,6 @@ def test_a_lift_redo_keeps_the_names_and_judgment_words_and_rewords_around_them(
         "A lift problem means a claim's own wording is the book's: say that fact in other "
         "words, keeping every name and every judgment word as they are" in redo
     )
-
-
-def test_the_sentence_judge_is_told_where_the_narration_is_told():
-    """Job-B replay r3: P5 refused "Here the museum has presented…" and "The museum has a
-    book-and-gift shop…" for not naming which museum — the judge was never told the place,
-    so "here" was unresolvable — and the second held a beat. The place now reaches the
-    judge with what stands for it: "here", "this place", and "the <kind>" only when the
-    place's name ends in a kind of place. Never "it" (an "it" may be a painting) and never
-    "the museum" at a mansion (the judge, 2026-10-01: a safety gate must not be loosened
-    past the defect). Mutants: the place line dropped; "the museum" offered everywhere."""
-    judge = prompts.render_judge_sentence(
-        "The museum has a shop.", ["The Folk Art Museum has a shop."],
-        place="American Folk Art Museum",
-    )
-    assert (
-        'The narration is told at American Folk Art Museum: "here", "this place" and '
-        '"the museum" name American Folk Art Museum' in judge
-    )
-    assert "{place" not in judge
-    mansion = prompts.render_judge_sentence("S.", ["c"], place="Gracie Mansion")
-    assert '"the mansion" name Gracie Mansion' in mansion and '"the museum"' not in mansion
-    area = prompts.render_judge_sentence("S.", ["c"], place="Upper East Side")
-    assert '"here" and "this place" name Upper East Side' in area
-    for rendered in (judge, mansion, area):
-        assert '"it"' not in rendered
-    # No place given (the old call): no place line, nothing left unsubstituted.
-    bare = prompts.render_judge_sentence("S.", ["c"])
-    assert "The narration is told at" not in bare and "{place" not in bare
-
-
-def test_the_sentence_judge_reads_the_whole_narration_and_judges_one_sentence():
-    """The judge reads a sentence beside the rest of its narration, so a word like "its"
-    or "that collection" points where the narration says; it still judges that one
-    sentence. Without a narration (the old call) there is no context block."""
-    narration = (
-        "In 1939 Rebay ran a temporary museum on 54th Street. Its walls were grey velour."
-    )
-    judge = prompts.render_judge_sentence(
-        "Its walls were grey velour.", ["c"], narration=narration
-    )
-    assert "The whole narration, for context only" in judge
-    assert narration in judge
-    assert judge.index(narration) < judge.index("Sentence:\nIts walls were grey velour.")
-    bare = prompts.render_judge_sentence("S.", ["c"])
-    assert "for context only" not in bare and "{narration" not in bare
-
-
-def test_the_sentence_judge_refuses_a_changed_event_and_a_garbled_line():
-    """"Founded in 1870" is not "the doors opened in 1870", and a garbled sentence is
-    no story, whatever its facts."""
-    rule = prompts.JUDGE_SENTENCE_PROMPT
-    assert '"founded" into "opened"' in rule
-    assert "garbled or does not read as plain English is not entailed" in rule
 
 
 def test_the_narrator_never_tells_a_temporary_state_as_current():
@@ -880,6 +634,27 @@ def test_the_narrator_never_tells_a_temporary_state_as_current():
             "current" in rendered
         )
         assert "with its year when a claim gives one" in rendered
+        assert "never as finished and never as what is there now" in rendered
+
+
+def test_the_narrator_is_never_told_to_say_opinion_is_divided():
+    """A reaction belongs to its time: a split at the opening is not today's opinion."""
+    for rendered in (
+        prompts.NARRATE_PROMPT, prompts.NARRATE_REDO_PROMPT, prompts.NARRATE_REVISE_PROMPT
+    ):
+        assert "divided" not in rendered
+        assert "never as today's opinion" in rendered
+
+
+def test_a_claim_keeps_what_makes_it_temporary_or_unfinished():
+    """Once a claim has lost the word, nothing after it can tell the story is out of date,
+    so every extraction ask keeps it and the claim check refuses a claim without it."""
+    for asked in (prompts.DECOMPOSE_PROMPT, prompts.REDO_PROMPT,
+                  prompts.render_supplement("text", ["a claim"], ["a fact"])):
+        assert "Keep what makes a fact temporary or unfinished" in asked
+    assert "something the passage calls planned, unfinished or temporary told as" in (
+        prompts.JUDGE_CLAIM_PROMPT
+    )
 
 
 def test_a_restate_keeps_the_passages_own_words():

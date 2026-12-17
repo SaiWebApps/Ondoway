@@ -89,7 +89,7 @@ def pick_story(job: Job, stop: Mapping) -> tuple[dict, list[JudgedClaim]]:
 def pipeline_prompt(story: Mapping, judged: Sequence[JudgedClaim]) -> str:
     """Exactly what P4 sends for this story."""
     return prompts.render_narrate(story["place"], story["title"],
-                                  narrate.resolved_claim_texts(judged))
+                                  narrate.claim_texts(judged))
 
 
 def passage(raw: bytes, windows: Sequence[Sequence[int]]) -> str:

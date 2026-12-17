@@ -72,6 +72,7 @@ from src.ingest.model import (
     PROPER_NAME_SMALL_WORDS,
     STRUCTURAL_BEAT_TYPES,
     lift_run,
+    sentence_stops,
 )
 from src.ingest.model import slug as story_slug_of
 from src.schema.definitions import TAGGABLE_LENSES
@@ -202,6 +203,31 @@ def locate_raw_span(span: str, unit_text: str) -> tuple[int, int] | None:
     return None
 
 
+#: How far `book_sentences` looks on either side of a citation for the end of a sentence.
+_SENTENCE_REACH = 600
+_BLANK_LINE = re.compile(r"\n\s*\n")
+
+
+def book_sentences(span: str, passage: str) -> str:
+    """The whole sentence or sentences of `passage` that `span` sits in, on one line.
+
+    A cited span can stop in the middle of a sentence, and a reader shown only the
+    span cannot see support that is really there. `span` itself when the passage
+    does not hold it."""
+    found = locate_raw_span(span, passage)
+    if found is None:
+        return " ".join(span.split())
+    start, end = found
+    offset = max(0, start - _SENTENCE_REACH)
+    around = passage[offset : end + _SENTENCE_REACH]
+    stops = sorted([*sentence_stops(around), *(m.span() for m in _BLANK_LINE.finditer(around))])
+    start, end = start - offset, end - offset
+    begin = max((after for _stop, after in stops if after <= start), default=0)
+    # From the last cited character, so a span that closes its sentence stops there.
+    stop = min((after for at, after in stops if at >= end - 1), default=len(around))
+    return " ".join(around[begin:stop].split())
+
+
 def locate_span(span: str, unit_text: str) -> str | None:
     """Find a judge's or author's citation (see `ground_span`) in the unit
     even when the model straightened the passage's quotes or dashes, and
@@ -261,22 +287,19 @@ def lift(
     is LIFT_RUN_LENGTH). Since the owner ruling of 2026-09-13 this is a
     NARRATION gate only — `claim_gates` no longer calls it.
 
-    A shared run that is a PROPER NAME with its furniture — no more than
-    `model.NAME_RUN_ORDINARY_WORDS_MAX` ordinary words beside the name and its
-    small joining words, and no longer than `model.NAME_RUN_WORDS_MAX` words
-    ("Museum of Non-Objective Painting", "the seventh regiment of the New York
-    National Guard") — is exempt, as an attributed
-    quotation is: a name is a fact with one wording (owner rulings 2026-09-13,
-    2026-10-11). The exemption does not launder the sentence around the
-    name: that sentence is measured against `unit_text` and `context` (the
-    story's other spans) together, and more than
-    `model.NAME_SENTENCE_ORDINARY_WORDS_MAX` shared ordinary words is a lift
-    (owner ruling 2026-10-12). The measure is `model.lift_run`, shared with
-    the commit validator, so the two cannot disagree.
+    Names are invisible to the count: a name and its small joining words
+    neither count toward `run_length` nor break a run, so a plain list of
+    names ("the Louvre in Paris, the Prado in Madrid") is never a lift, and
+    the plain words on either side of a name still add up. A name does not
+    launder the sentence around it: that sentence is measured against
+    `unit_text` and `context` (the story's other spans) together, and more
+    than `model.NAME_SENTENCE_ORDINARY_WORDS_MAX` shared ordinary words is a
+    lift. The measure is `model.lift_run`, shared with the commit validator,
+    so the two cannot disagree.
 
     Returns None when no shared run outside quotation reaches `run_length`
-    beyond that exemption; otherwise a reason starting with `lift` that
-    carries the copied words.
+    words that are not part of a name; otherwise a reason starting with
+    `lift` that carries the copied words.
     """
     found = lift_run(text, unit_text, run_length, context)
     if found is None:
@@ -364,6 +387,28 @@ FRAMING_RE = re.compile(
 )
 
 
+#: A claim about a written work: "the book" or "the author" told from it is the story's.
+_WRITTEN_WORK_RE = re.compile(
+    r"\b(?:books?|novels?|memoirs?|poems?|authors?|writers?|wrote|written|published)\b", re.I
+)
+
+
+def tells_of_a_written_work(claim_texts: Sequence[str]) -> bool:
+    return any(_WRITTEN_WORK_RE.search(text) for text in claim_texts)
+
+
+#: Characters no narration says: what is left of an answer's JSON, or of markup.
+_UNSPOKEN_RE = re.compile(r"[{}\[\]<>\\|]")
+
+
+def stray_characters(text: str) -> list[str]:
+    """Every character in `text` a voice cannot read, and a quote mark with no partner."""
+    found = _UNSPOKEN_RE.findall(text)
+    if text.count('"') % 2:
+        found.append('"')
+    return found
+
+
 def provenance_leak(text: str, publishers: Sequence[str] = ()) -> list[str]:
     """Every phrase in `text` that reveals it was read from a book.
 
@@ -428,19 +473,26 @@ def address_only_claim(text: str) -> bool:
     return True
 
 
+def _located(text: str) -> str:
+    """What an address-only claim locates: the words before its address."""
+    found = _ADDRESS_OF_RE.search(text)
+    return found.group(0) if found else text[: _LOCATED_AT_RE.search(text).start()]
+
+
 def place_address_sentences(
-    sentences: Sequence[str], claim_texts: Sequence[str]
+    sentences: Sequence[str], claim_texts: Sequence[str], place: str
 ) -> list[tuple[str, str]]:
-    """Each narration sentence that voices an address an address-only claim gives (a
-    street number in common), with the reason P5 quotes back to the author. OWNER RULING
-    2026-09-30: the listener is standing there, so a bare location line is not story;
-    an address a story turns on comes from a claim that says more, and is never
-    flagged."""
+    """Each narration sentence that voices an address an address-only claim gives for
+    `place` (a street number in common), with the reason P5 quotes back to the author. The
+    listener is standing there, so a bare location line is not story; an address a story
+    turns on comes from a claim that says more, and is never flagged. Nor is the address of
+    a building that is not the place itself: a story told of a whole neighbourhood or
+    avenue has to say where its building stands."""
     numbers: set[str] = set()
+    own_name = _name_words(place) - {"the", "of", "and"}
     for line in claim_texts:
-        text = line.split(" (Also called:")[0]
-        if address_only_claim(text):
-            numbers.update(re.findall(r"\d+", text))
+        if address_only_claim(line) and own_name & _name_words(_located(line)):
+            numbers.update(re.findall(r"\d+", line))
     flagged: list[tuple[str, str]] = []
     for sentence in sentences:
         voiced = street_addresses(sentence)

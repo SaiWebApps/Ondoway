@@ -1,34 +1,20 @@
-"""Calibration by defect injection — Docs/ingestion/rebuild-spec.md §4.
+"""Calibration by defect injection: does each check catch the mistake it exists for?
 
-`fixtures/ingestion/defects.json` holds hand-read records over one unit,
-one planted defect each, one per class §4 names (ten, plus slice 10's
-shared_element, same_fact, compound_claim and stated_relation). `run()` sends
-each record through the detector its class names — the P1 gates
-(`gates.claim_gates`), the P3 claim judge (`judge_claims.judge_claims`),
-the omission check (`judge_claims.omissions`) or the P4 narration code
-gate (`narrate.narration_gates` over the record's planted narration; the
-class is caught when the reason list names the planted gate) or the P6
-merge (`merge.merge` of the planted second source against the record's own
-claims as the beat the corpus holds; caught when the planted claim reaches
-the planted outcome, contested, supersedes or same — or, for shared_element,
-when nothing folds at all; for a plant carrying a judgment, only when the
-planted word is among the outcome's `new_judgments`, ADR-0004) or the P4+P5
-narration of
-a beat (`narration`: `narrate.narrate` then `judge_narration.judge_narration`,
-as the runner re-narrates a merged beat; caught when exactly one sentence
-carries the planted anchor and that sentence carries the planted judgment)
-— and tallies caught/missed per class. A class whose detector lands in a later slice (state-as-event
-has no detector until the owner rules) is reported `pending`, never
-`missed`.
+`fixtures/ingestion/defects.json` holds hand-read records over one unit, one planted
+defect each, one per class. `run()` sends each record through the detector its class
+names (the P1 gates, the P3 claim judge, the omission check, or the P4 narration gate
+over the record's planted narration) and tallies caught and missed per class. A class
+with no detector yet is reported `pending`, never `missed`. Matching and the whole-story
+check are measured on real stories instead (`scripts/ingest_replay.py`).
 
 Under `client="mock"` the judged classes are SCRIPTED from each record's
-`planted` block (`scripted_answers`, `scripted_merge_answer`): the run proves the harness — routing,
+`planted` block (`scripted_answers`): the run proves the harness — routing,
 tallying, printing, the baseline rule — not the judge. Only the mechanical
 classes are measured. `client="live"` builds the real `llm.AnthropicClient`
 and measures; its estimate is printed first and the caller's `confirm`
 callback decides whether a paid call follows.
 
-`regressions()` is §4's rule that a judge prompt change lowering a class's
+`regressions()` is the rule that a judge prompt change lowering a class's
 catch rate fails the target: every class below the committed baseline for
 that client is a regression; a pending class or one the baseline has never
 seen is not.
@@ -37,21 +23,17 @@ seen is not.
 from __future__ import annotations
 
 import json
-import re
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from src.ingest import gates, judge_claims, judge_narration, llm, merge, model, narrate
+from src.ingest import gates, judge_claims, llm, model, narrate
 from src.ingest.decompose import ClaimDraft, UnitHeld
 from src.ingest.group import Enrichment, Story
-from src.ingest.run import judged_of_beat
 from src.ingest.unit import Unit, load_unit
 
-DETECTORS = (
-    "judge_claims", "gates", "omissions", "narration_gates", "merge", "narration", "pending"
-)
+DETECTORS = ("judge_claims", "gates", "omissions", "narration_gates", "pending")
 
 
 @dataclass(frozen=True)
@@ -89,15 +71,8 @@ class ClassRow:
     false_refusals: int | None = None
     dropped: int | None = None
     details: tuple[str, ...] = ()
-    #: A merge class the pipeline HELD rather than applied. A hold is scored
-    #: MISSED — the judge was wrong — but it wrote nothing and queued the
-    #: story for a human, so it is not the corpus defect a wrong fold is.
+    #: The detector could not answer: scored MISSED, but nothing was decided.
     held: bool = False
-    #: A merge class MISSED with something folded: the corpus changed on a
-    #: wrong answer. This, not the catch rate, is the paid run's bar (1) —
-    #: a bare 0/1 cannot be read without it (a miss where nothing folded
-    #: leaves the corpus untouched).
-    wrong_fold: bool = False
 
 
 @dataclass(frozen=True)
@@ -233,206 +208,10 @@ def scripted_answers(record: DefectRecord, unit: Unit) -> dict[str, llm.MockAnsw
     return answers
 
 
-def _beat(record: DefectRecord, unit: Unit) -> model.Beat:
-    """The record's claims as the beat the corpus would already hold, under
-    a placeholder narration: the merge judge reads claims, never prose."""
-    story = _story(record)
-    claims = [
-        {
-            "claim_id": claim["claim_id"],
-            "text": claim["text"],
-            "kind": claim["kind"],
-            "status": "resolved",
-            "sources": [unit.source(claim["span"]).model_dump()],
-            "resolved_value": None,
-            "resolution": None,
-            "verdict": {
-                "judge_model": llm.ROLE_MODEL["claim_judge"],
-                "entailed": True,
-                "bound_to": model.bind(claim["text"], claim["span"]),
-            },
-        }
-        for claim in record.claims
-    ]
-    text = "(calibration record: no narration)"
-    return model.Beat(
-        beat_id=f"{unit.city}/{model.slug(story.place)}/{story.story_slug}",
-        city_name=unit.city,
-        poi_name=story.place,
-        story_slug=story.story_slug,
-        title=story.title,
-        beat_type=story.beat_type,
-        lenses=story.lenses,
-        claims=claims,
-        narration={
-            "text": text,
-            "claims_hash": model.claims_hash(claims),
-            "author_model": llm.ROLE_MODEL["author"],
-            "verdict": {
-                "judge_model": llm.ROLE_MODEL["narration_judge"],
-                "sentences_entailed": 0,
-                "sentences_total": 0,
-                "bound_to": model.bind(text),
-            },
-            "flags": [],
-        },
-    )
-
-
-def _second_source(record: DefectRecord, unit: Unit) -> tuple[Story, judge_claims.JudgedClaim]:
-    """The planted second source telling the same story: one claim over its
-    own one-line unit, judged entailed, dated as the plant says."""
-    planted = record.planted["second_source"]
-    second = Unit(
-        city=unit.city,
-        source_id=planted["source_id"],
-        chunk=planted["chunk"],
-        text=planted["text"],
-        as_of=planted["as_of"],
-        rights_basis=planted["rights_basis"],
-    )
-    draft = ClaimDraft(
-        claim_id="n01",
-        text=planted["text"],
-        kind=planted["kind"],
-        source=second.source(planted["text"]),
-    )
-    judged = judge_claims.JudgedClaim(
-        draft=draft,
-        verdict=model.Verdict(
-            judge_model=llm.ROLE_MODEL["claim_judge"],
-            entailed=True,
-            bound_to=model.bind(draft.text, draft.source.span),
-        ),
-    )
-    return _story(record), judged
-
-
-def scripted_merge_answer(record: DefectRecord, unit: Unit) -> llm.MockAnswer:
-    """What a CORRECT merge judge would answer for a merge record: the same
-    story as the record's beat, its one claim differing from the planted
-    claim, both stated values quoted — `updated` where the record expects the
-    newer source to win (a change over time), else `conflict`. What the
-    difference BECOMES (contested or supersedes) is the code's, by kind, date
-    and that verdict — never the judge's."""
-    planted = record.planted
-    if "judgment" in planted:
-        # adds_a_judgment / covered_adds_a_judgment: the fact is the record's,
-        # the judgment is listed, and code keeps it (ADR-0003, ADR-0004).
-        covering = "claim_ids" in planted
-        answer = {
-            "story": "new" if covering else "same",
-            "beat_id": "" if covering else "b1",
-            "claims": [
-                {"claim_id": "n01", "verdict": "covered" if covering else "same",
-                 "existing_claim_id": (
-                     "+".join(f"b1.{cid}" for cid in planted["claim_ids"]) if covering
-                     else f"b1.{planted['claim_id']}"
-                 ),
-                 "new_value": "", "existing_value": "", "judgments": [planted["judgment"]],
-                 "reason": record.note}
-            ],
-        }
-        return llm.MockAnswer(text=json.dumps(answer), model_id=llm.ROLE_MODEL["merge_judge"])
-    if planted["expected"] == "new":
-        # shared_element: the second source shares an element, not a fact.
-        answer = {
-            "story": "new",
-            "beat_id": "",
-            "claims": [
-                {"claim_id": "n01", "verdict": "new", "existing_claim_id": "",
-                 "new_value": "", "existing_value": "", "judgments": [],
-                 "reason": record.note}
-            ],
-        }
-        return llm.MockAnswer(text=json.dumps(answer), model_id=llm.ROLE_MODEL["merge_judge"])
-    if planted["expected"] == "covered":
-        # covered_union: the record's claims together state the second source.
-        answer = {
-            "story": "new",
-            "beat_id": "",
-            "claims": [
-                {"claim_id": "n01", "verdict": "covered",
-                 "existing_claim_id": "+".join(f"b1.{cid}" for cid in planted["claim_ids"]),
-                 "new_value": "", "existing_value": "", "judgments": [],
-                 "reason": record.note}
-            ],
-        }
-        return llm.MockAnswer(text=json.dumps(answer), model_id=llm.ROLE_MODEL["merge_judge"])
-    if planted["expected"] == "same":
-        # same_fact: the second source restates the planted claim.
-        answer = {
-            "story": "same",
-            "beat_id": "b1",
-            "claims": [
-                {"claim_id": "n01", "verdict": "same",
-                 "existing_claim_id": f"b1.{planted['claim_id']}",
-                 "new_value": "", "existing_value": "", "judgments": [],
-                 "reason": record.note}
-            ],
-        }
-        return llm.MockAnswer(text=json.dumps(answer), model_id=llm.ROLE_MODEL["merge_judge"])
-    values = planted["stated_values"]
-    # The record's beat is P6's only candidate, so its handle is b1.
-    answer = {
-        "story": "same",
-        "beat_id": "b1",
-        "claims": [
-            {
-                "claim_id": "n01",
-                "verdict": "updated" if planted["expected"] == "supersedes" else "conflict",
-                "existing_claim_id": f"b1.{planted['claim_id']}",
-                "new_value": str(values[planted["second_source"]["source_id"]]),
-                "existing_value": str(values[unit.source_id]),
-                "judgments": [],
-                "reason": record.note,
-            }
-        ],
-    }
-    return llm.MockAnswer(text=json.dumps(answer), model_id=llm.ROLE_MODEL["merge_judge"])
-
-
-def _judged_claims(record: DefectRecord, unit: Unit) -> list[judge_claims.JudgedClaim]:
-    """The record's claims as P3 would pass them on: every one entailed."""
-    return [
-        judge_claims.JudgedClaim(
-            draft=draft,
-            verdict=model.Verdict(
-                judge_model=llm.ROLE_MODEL["claim_judge"],
-                entailed=True,
-                bound_to=model.bind(draft.text, draft.source.span),
-            ),
-        )
-        for draft in _drafts(record, unit)
-    ]
-
-
-def scripted_narration(
-    record: DefectRecord, unit: Unit, narration: str | None = None
-) -> tuple[dict[str, list[llm.MockAnswer]], dict[str, llm.MockAnswer]]:
-    """What a CORRECT author and narration judge would answer for a
-    narration record: the planted narration (or `narration`), every
-    sentence entailed. Returns (sync answers, batch answers by custom_id)."""
-    text = narration if narration is not None else record.planted["narration"]
-    draft = narrate.draft_from(text, _told_once_claims(record, unit), llm.ROLE_MODEL["author"])
-    answers = {"author": [llm.MockAnswer(
-        text=json.dumps({"narration": text}), model_id=llm.ROLE_MODEL["author"]
-    )]}
-    batch = {
-        judge_narration.sentence_custom_id(draft, index, 1): llm.MockAnswer(
-            text=json.dumps({"entailed": True, "reason": "stated by the claims"}),
-            model_id=llm.ROLE_MODEL["narration_judge"],
-        )
-        for index in range(len(judge_narration.sentences(text)))
-    }
-    return answers, batch
-
-
 def _arm(client: llm.ModelClient, records: list[DefectRecord], unit: Unit) -> llm.CostEstimate:
     """Print (emit) the cost estimate that gates every completion: the P3
-    plan over every judged claim, the omissions plan over the unit once
-    per omission record, the P6 plan over each merge record's second
-    source — never an empty estimate, which would arm the
+    plan over every judged claim and the omissions plan over the unit once
+    per omission record — never an empty estimate, which would arm the
     gate without pricing anything. Returns the SUM of every estimate
     emitted: the whole projection an owner is asked to confirm."""
     claim_texts = [
@@ -442,28 +221,13 @@ def _arm(client: llm.ModelClient, records: list[DefectRecord], unit: Unit) -> ll
         for claim in record.claims
     ]
     omission_units = [unit.text for record in records if record.detector == "omissions"]
-    merge_units = [
-        record.planted["second_source"]["text"] for record in records if record.detector == "merge"
-    ]
-    # P4 and P5 priced per claim text, the runner's own proxy for sentences.
-    narration_texts = [
-        claim["text"]
-        for record in records
-        if record.detector == "narration"
-        for claim in record.claims
-    ]
-    if not claim_texts and not omission_units and not merge_units and not narration_texts:
+    if not claim_texts and not omission_units:
         raise ValueError("nothing to estimate: no judged record among those given")
     estimates: list[llm.CostEstimate] = []
     if claim_texts:
         estimates.append(client.estimate(claim_texts, list(judge_claims.P3_PLAN)))
     if omission_units:
         estimates.append(client.estimate(omission_units, list(judge_claims.OMISSIONS_PLAN)))
-    if merge_units:
-        estimates.append(client.estimate(merge_units, list(merge.P6_PLAN)))
-    if narration_texts:
-        estimates.append(client.estimate(narration_texts, list(narrate.P4_PLAN)))
-        estimates.append(client.estimate(narration_texts, list(judge_narration.P5_PLAN)))
     return llm.CostEstimate(
         units=sum(e.units for e in estimates),
         rows=[row for e in estimates for row in e.rows],
@@ -488,7 +252,6 @@ class _Detection:
     dropped: int | None = None
     details: tuple[str, ...] = ()
     held: bool = False
-    wrong_fold: bool = False
 
 
 def _precision(events: list[tuple[str, dict]], planted_id: str | None) -> tuple[int, int, tuple]:
@@ -517,107 +280,7 @@ def _precision(events: list[tuple[str, dict]], planted_id: str | None) -> tuple[
 #: class, so a live miss can be diagnosed from the log instead of re-paid.
 EVIDENCE_EVENTS: frozenset[str] = frozenset({
     "compound_found", "compound_unknown", "omissions_found", "omission_ungrounded",
-    "merge_answered", "merge_folded",
 })
-
-
-def _judgment_kept(
-    record: DefectRecord, outcome: merge.MergeOutcome, beats: list[model.Beat]
-) -> bool:
-    """A judgment plant is caught (ADR-0004) when its own word is kept: for
-    `same`, the fold lands on the planted claim with the word in
-    `new_judgments`, the appended source carries it and the beat reruns;
-    for a covered plant, the claim stays `new` with the word in
-    `new_judgments` instead of being absorbed."""
-    word = record.planted["judgment"].lower()
-    for c in outcome.claims:
-        if word not in (w.lower() for w in c.new_judgments):
-            continue
-        if record.planted["expected"] == "new":
-            if c.outcome == "new" and sorted(ref[1] for ref in c.covered_by) == sorted(
-                record.planted["claim_ids"]
-            ):
-                return True
-            continue
-        if c.outcome != "same" or c.existing_claim_id != record.planted["claim_id"]:
-            continue
-        applied = merge.apply(outcome, beats)
-        claim = next(
-            x for b in applied if b.beat_id == c.existing_beat_id
-            for x in b.claims if x.claim_id == c.existing_claim_id
-        )
-        carried = any(word in (w.lower() for w in s.judgments) for s in claim.sources)
-        if carried and c.existing_beat_id in outcome.rerun:
-            return True
-    return False
-
-
-def _told_once_claims(record: DefectRecord, unit: Unit) -> list[judge_claims.JudgedClaim]:
-    """The told_once beat as the merge writes it (ADR-0004): the record's
-    claim with the planted second source appended, carrying its judgment,
-    read back through `run.judged_of_beat` — the production rerun path, so
-    P4 and P5 see exactly what they would in a job."""
-    beat = _beat(record, unit)
-    planted = record.planted["second_source"]
-    second = Unit(
-        city=unit.city, source_id=planted["source_id"], chunk=planted["chunk"],
-        text=planted["text"], as_of=planted["as_of"], rights_basis=planted["rights_basis"],
-    )
-    source = second.source(planted["text"]).model_copy(
-        update={"judgments": [record.planted["judgment"]]}
-    )
-    claim = beat.claims[0]
-    sources = [*claim.sources, source]
-    claim = claim.model_copy(update={
-        "sources": sources,
-        "resolution": model.Resolution(by="corroborated"),
-        "verdict": claim.verdict.model_copy(update={
-            "bound_to": model.bind(claim.text, "\n".join(s.span for s in sources))
-        }),
-    })
-    beat = beat.model_copy(update={"claims": [claim, *beat.claims[1:]]})
-    return judged_of_beat(beat)
-
-
-def _told_once(
-    record: DefectRecord, unit: Unit, client: llm.ModelClient, record_event: llm.EventSink
-) -> _Detection:
-    """`told_once`: the record's beat narrated as the runner re-narrates a
-    merged beat — P4, then P5, scoring the text P5 returns (it may rewrite
-    it). Caught iff exactly one sentence carries the anchor and that one
-    carries the judgment as a whole word; a P5 hold is a miss, and so is
-    "also called" anywhere in it (the judgment misread as a name). The judged
-    narration is always in the details, for the eye: a second telling
-    without the anchor is not scored (spec, `told_once`'s blind spot)."""
-    story = _story(record)
-    claims = _told_once_claims(record, unit)
-    # The chapters the claims cite, as the runner passes them: the lift gate
-    # reads the chapter, not only the (often truncated) span.
-    passages = [unit.text, record.planted["second_source"]["text"]]
-    try:
-        draft = narrate.narrate(story, claims, client, record_event, passages=passages)
-        judged = judge_narration.judge_narration(
-            story, draft, claims, client, record_event, passages=passages
-        )
-    except narrate.BeatHeld as held:
-        return _Detection(False, f"beat held: {held.reason}", held=True)
-    text = judged.narration.text
-    anchor, judgment = record.planted["anchor"], record.planted["judgment"]
-    carrying = [s for s in judge_narration.sentences(text) if anchor in s]
-    note = f"{len(carrying)} sentence(s) with {anchor!r}"
-    caught = len(carrying) == 1
-    if caught and not re.search(rf"(?<!\w){re.escape(judgment)}(?!\w)", carrying[0], re.I):
-        caught = False
-        note += f"; {judgment!r} missing from it"
-    if re.search(r"\balso called\b", text, re.I):
-        # The judgment read as a name ("the building, also called acclaimed"):
-        # every gate and P5 pass it, so the scorer must not (skeptic panel).
-        caught = False
-        note += "; 'also called' in it"
-    if judged.review.held:
-        caught = False
-        note += f"; held at P5: {judged.review.reason}"
-    return _Detection(caught, note, details=(f"narration: {text}",), held=judged.review.held)
 
 
 def _detect(
@@ -652,45 +315,6 @@ def _detect(
             evidence(kind, {"class": record.defect_class, **payload})
 
     planted_id = record.planted.get("claim_id")
-    if record.detector == "narration":
-        return _told_once(record, unit, client, record_event)
-    if record.detector == "merge":
-        story, judged = _second_source(record, unit)
-        try:
-            outcome = merge.merge(story, [judged], [_beat(record, unit)], client, record_event)
-        except narrate.BeatHeld as held:
-            return _Detection(False, f"beat held: {held.reason}", held=True)
-        if outcome.held:
-            return _Detection(False, f"held: {outcome.reason}", held=True)
-        expected = record.planted["expected"]
-        if "judgment" in record.planted:
-            hit = _judgment_kept(record, outcome, [_beat(record, unit)])
-        elif expected == "new":  # shared_element: caught only when nothing folds
-            hit = bool(outcome.claims) and all(c.outcome == "new" for c in outcome.claims)
-        elif expected == "covered":  # covered_union: covered by exactly the planted claims
-            hit = any(
-                c.outcome == "covered"
-                and sorted(ref[1] for ref in c.covered_by) == sorted(record.planted["claim_ids"])
-                for c in outcome.claims
-            )
-        else:
-            hit = any(
-                c.existing_claim_id == planted_id and c.outcome == expected
-                for c in outcome.claims
-            )
-        note = "; ".join(
-            f"{c.claim_id} {c.outcome} "
-            + ("+".join(ref[1] for ref in c.covered_by) or c.existing_claim_id or "-")
-            + (f" [{', '.join(c.new_judgments)}]" if c.new_judgments else "")
-            for c in outcome.claims
-        )
-        # A miss that folded something CHANGED the corpus; a miss where every
-        # claim came out `new` left it exactly as it was. Sound only while a
-        # record plants ONE claim (`_second_source` builds one, asserted
-        # below): with two, a caught row could hide a wrong fold on the other.
-        assert len(outcome.claims) <= 1, "wrong_fold assumes one judged claim per record"
-        folded = any(c.outcome != "new" for c in outcome.claims)
-        return _Detection(hit, note, wrong_fold=not hit and folded)
     try:
         if record.detector == "judge_claims":
             judge_claims.judge_claims(
@@ -777,19 +401,13 @@ def run(
     events: llm.EventSink | None = None,
     confirm: Callable[[llm.CostEstimate], bool] | None = None,
     scripted: Callable[[DefectRecord, Unit], dict[str, llm.MockAnswer]] = scripted_answers,
-    scripted_merge: Callable[[DefectRecord, Unit], llm.MockAnswer] = scripted_merge_answer,
-    scripted_narration: Callable[
-        [DefectRecord, Unit],
-        tuple[dict[str, list[llm.MockAnswer]], dict[str, llm.MockAnswer]],
-    ] = scripted_narration,
     wrap_live: Callable[[llm.ModelClient], llm.ModelClient] | None = None,
 ) -> Report:
     """Run every record through its detector and tally per class.
 
     `client="mock"`: one MockClient per record (records share claim ids,
     so their batch custom_ids would collide on one mock), scripted by
-    `scripted(record, unit)` — `scripted_answers` by default — and, for a
-    merge record, by `scripted_merge(record, unit)`; a test passes its own
+    `scripted(record, unit)` — `scripted_answers` by default; a test passes its own
     to exercise the harness on a misbehaving judge.
     `client="live"`: one AnthropicClient, its estimate printed before any
     call; `confirm(estimate)` returning False stops the run with every
@@ -814,12 +432,7 @@ def run(
 
     rows: list[ClassRow] = []
     for record in fixture.records:
-        is_scripted = client == "mock" and record.detector in (
-            "judge_claims",
-            "omissions",
-            "merge",
-            "narration",
-        )
+        is_scripted = client == "mock" and record.detector in ("judge_claims", "omissions")
         if record.detector == "pending":
             rows.append(ClassRow(record.defect_class, "pending", None, None, False, record.note))
             continue
@@ -831,15 +444,6 @@ def run(
         per_record_client: llm.ModelClient | None = live
         if client == "mock" and record.detector in ("judge_claims", "omissions"):
             mock = llm.MockClient(sink, batch_answers=scripted(record, unit))
-            _arm(mock, [record], unit)
-            per_record_client = mock
-        elif client == "mock" and record.detector == "merge":
-            mock = llm.MockClient(sink, answers={"merge_judge": [scripted_merge(record, unit)]})
-            _arm(mock, [record], unit)
-            per_record_client = mock
-        elif client == "mock" and record.detector == "narration":
-            answers, batch = scripted_narration(record, unit)
-            mock = llm.MockClient(sink, answers=answers, batch_answers=batch)
             _arm(mock, [record], unit)
             per_record_client = mock
         found = _detect(record, unit, per_record_client, sink)
@@ -855,7 +459,6 @@ def run(
                 found.dropped,
                 found.details,
                 found.held,
-                found.wrong_fold,
             )
         )
     return Report(client=client, rows=rows)
@@ -880,27 +483,20 @@ def format_report(report: Report) -> str:
             f"{row.defect_class:<24}{row.detector:<16}{tally:<14}{_rate(row):<10}"
             f"{false_ref:<11}{dropped}"
             + ("   HELD" if row.held else "")
-            + ("   WRONG FOLD" if row.wrong_fold else "")
         )
-    # A 0/1 means two different things: the pipeline HELD (nothing written,
-    # a review item) or it APPLIED a wrong answer (the corpus changed).
     holds = [(row.defect_class, row.note) for row in report.rows if row.held]
     if holds:
-        lines.append("held (nothing written, queued for review):")
+        lines.append("held (no answer):")
         lines.extend(
             f"  {name}: {note.split('held: ', 1)[-1]}" for name, note in holds
         )
-    folds = [(row.defect_class, row.note) for row in report.rows if row.wrong_fold]
-    if folds:
-        lines.append("wrong folds (the corpus changed):")
-        lines.extend(f"  {name}: {note}" for name, note in folds)
     details = [(row.defect_class, d) for row in report.rows for d in row.details]
     if details:
         lines.append("details (every refusal and drop, in order):")
         lines.extend(f"  {defect_class}: {detail}" for defect_class, detail in details)
     if report.client == "mock":
         lines.append(
-            "MOCK: the judge_claims, omissions, merge and narration classes are scripted from the "
+            "MOCK: the judge_claims and omissions classes are scripted from the "
             "fixture's planted block — a harness check, not a measurement; only "
             "the gates and narration_gates classes are measured. Run "
             "`make ingest-calibrate-live` to measure."

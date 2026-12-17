@@ -138,18 +138,19 @@ def test_role_and_phase_tables_match_the_spec():
     assert dict(llm.ROLE_MODEL) == {
         "author": "claude-opus-5",
         "claim_judge": "claude-haiku-4-5",
-        "narration_judge": "claude-sonnet-5",
+        "narration_judge": "claude-opus-5-5",
         "merge_judge": "claude-sonnet-5",
     }
     assert dict(llm.PHASE_ROLE) == {
         "P1": "author",
         "P2": "author",
         "P3": "claim_judge",
+        "TODAY": "narration_judge",
+        "MATCH": "merge_judge",
         "P4": "author",
         "P5": "narration_judge",
-        "P6": "merge_judge",
     }
-    assert {"P1", "P3", "P5"} == llm.BATCH_PHASES
+    assert {"P1", "P3", "TODAY", "P5"} == llm.BATCH_PHASES
 
     with pytest.raises(TypeError):
         llm.ROLE_MODEL["author"] = "claude-haiku-4-5"
@@ -160,6 +161,7 @@ def test_role_and_phase_tables_match_the_spec():
 def test_price_table_is_pinned_and_covers_every_role():
     assert dict(llm.PRICES_USD_PER_MTOK) == {
         "claude-opus-5": (5.0, 25.0),
+        "claude-opus-5-5": (4.0, 20.0),
         "claude-sonnet-5": (2.0, 10.0),
         "claude-haiku-4-5": (1.0, 5.0),
     }
@@ -526,7 +528,7 @@ def test_judge_role_refuses_author_model_id():
     assert exc_info.value.code == "JUDGE_IS_AUTHOR"
     assert "c1" in str(exc_info.value)
 
-    # Sync path: merge_judge/P6 answering with a dated snapshot of the
+    # Sync path: merge_judge/MATCH answering with a dated snapshot of the
     # author's model id — caught via same_model.
     _events2, sink2 = _sink_and_events()
     mock2 = llm.MockClient(
@@ -537,9 +539,9 @@ def test_judge_role_refuses_author_model_id():
             ]
         },
     )
-    mock2.estimate(["u"], [llm.PhaseCall("P6", "merge_judge", 1, 0, 1)])
+    mock2.estimate(["u"], [llm.PhaseCall("MATCH", "merge_judge", 1, 0, 1)])
     with pytest.raises(llm.JudgeIsAuthor) as exc_info2:
-        mock2.complete("merge_judge", "q", None, phase="P6", max_tokens=64)
+        mock2.complete("merge_judge", "q", None, phase="MATCH", max_tokens=64)
     assert exc_info2.value.code == "JUDGE_IS_AUTHOR"
 
     # Same setups answering with the judge's OWN model id return a
@@ -559,8 +561,8 @@ def test_judge_role_refuses_author_model_id():
     mock4 = llm.MockClient(
         sink4, answers={"merge_judge": [llm.MockAnswer(text="verdict", model_id="claude-sonnet-5")]}
     )
-    mock4.estimate(["u"], [llm.PhaseCall("P6", "merge_judge", 1, 0, 1)])
-    completion4 = mock4.complete("merge_judge", "q", None, phase="P6", max_tokens=64)
+    mock4.estimate(["u"], [llm.PhaseCall("MATCH", "merge_judge", 1, 0, 1)])
+    completion4 = mock4.complete("merge_judge", "q", None, phase="MATCH", max_tokens=64)
     assert isinstance(completion4, llm.Completion)
 
 
@@ -1045,9 +1047,9 @@ def test_anthropic_batch_post_response_refusals_apply_per_unit():
     post-response checks also guard the Batch transport that P3/P5 (the
     judge phases) actually run on. A judge-role unit answered by the
     author's model — bare or dated — raises JudgeIsAuthor with the pinned
-    code, and an author unit cut at max_tokens raises TruncatedCompletion
-    carrying the partial text. Both fire AFTER collect_results (the SDK
-    boundary is stubbed; batch_transport runs for real), so a stub with
+    code, while an author unit cut at max_tokens is a BatchFailure with what it
+    was billed, so it never costs the round its other answers. Both happen AFTER
+    collect_results (the SDK boundary is stubbed; batch_transport runs for real), so a stub with
     real int usage counters and non-empty text is what reaches them."""
     for author_id in ("claude-opus-5", "claude-opus-5-20260115"):
         stub, _record = _batch_sdk_stub(
@@ -1064,15 +1066,20 @@ def test_anthropic_batch_post_response_refusals_apply_per_unit():
         [
             _batch_succeeded(
                 "u1", text='{"claims": [', model="claude-opus-5", stop_reason="max_tokens"
-            )
+            ),
+            _batch_succeeded("u2", text="", model="claude-opus-5"),
+            _batch_succeeded("u3", text="{}", model="claude-opus-5"),
         ]
     )
     _events, sink = _sink_and_events()
     client = llm.AnthropicClient(sink, sdk=stub, submit_sdk=stub, poll_interval_s=0)
     client.estimate([], [])
-    with pytest.raises(llm.TruncatedCompletion, match="u1") as truncated:
-        client.complete_batch("author", [("u1", "p")], None, phase="P1", max_tokens=8)
-    assert truncated.value.text == '{"claims": ['
+    results = client.complete_batch(
+        "author", [("u1", "p"), ("u2", "p"), ("u3", "p")], None, phase="P1", max_tokens=8
+    )
+    assert results["u1"].result_type == "truncated" and results["u1"].usage.output_tokens > 0
+    assert results["u2"].result_type == "empty" and results["u2"].usage.output_tokens > 0
+    assert results["u3"].text == "{}"
 
 
 def test_a_batch_phase_emits_a_heartbeat_on_every_poll():
@@ -1296,3 +1303,69 @@ def test_the_live_client_tolerates_a_404_on_a_batch_it_just_submitted(monkeypatc
     assert llm.BATCH_NOT_FOUND_GRACE_S >= 60
     errors = [payload for kind, payload in events if kind == "batch_poll_error"]
     assert [(e["error"], e["consecutive"]) for e in errors] == [("NotFoundError", 1)]
+
+
+# ── Web search: the look-up phase ───────────────────────────────────────────
+
+
+def _searched(custom_id: str, text: str, searches: int, stop_reason: str = "end_turn"):
+    """A succeeded unit that ran `searches` web searches before answering."""
+    unit = _batch_succeeded(custom_id, text=text, model="claude-opus-5-5",
+                            stop_reason=stop_reason)
+    unit.result.message.usage.server_tool_use = types.SimpleNamespace(
+        web_search_requests=searches
+    )
+    return unit
+
+
+def test_the_look_up_phase_searches_the_web_and_counts_every_search():
+    stub, record = _batch_sdk_stub([_searched("t1", '{"facts": []}', 3)])
+    _events, sink = _sink_and_events()
+    client = llm.AnthropicClient(sink, sdk=stub, submit_sdk=stub, poll_interval_s=0)
+    client.estimate([], [])
+    results = client.complete_batch(
+        "narration_judge", [("t1", "p")], None, phase="TODAY", max_tokens=64
+    )
+    [request] = record.created[0]
+    assert request["params"]["tools"] == [llm.PHASE_TOOLS["TODAY"]]
+    assert llm.PHASE_TOOLS["TODAY"]["name"] == "web_search"
+    assert "output_config" not in request["params"]
+    assert results["t1"].usage.web_searches == 3
+
+
+def test_no_other_phase_can_search():
+    assert set(llm.PHASE_TOOLS) == {"TODAY"}
+
+
+def test_an_answer_paused_mid_search_is_a_failure_with_what_it_cost():
+    stub, _record = _batch_sdk_stub([_searched("t1", "Searching", 2, stop_reason="pause_turn")])
+    _events, sink = _sink_and_events()
+    client = llm.AnthropicClient(sink, sdk=stub, submit_sdk=stub, poll_interval_s=0)
+    client.estimate([], [])
+    [failure] = client.complete_batch(
+        "narration_judge", [("t1", "p")], None, phase="TODAY", max_tokens=64
+    ).values()
+    assert failure.result_type == "paused" and failure.usage.web_searches == 2
+
+
+def test_a_scripted_answer_reports_its_searches():
+    _events, sink = _sink_and_events()
+    mock = llm.MockClient(sink, batch_answers={
+        "t1": llm.MockAnswer("{}", "claude-opus-5-5", web_searches=4)
+    })
+    mock.estimate(["u"], [])
+    [answer] = mock.complete_batch(
+        "narration_judge", [("t1", "p")], None, phase="TODAY", max_tokens=64
+    ).values()
+    assert answer.usage.web_searches == 4
+
+
+def test_a_plan_prices_its_searches_beside_its_tokens():
+    _events, sink = _sink_and_events()
+    mock = llm.MockClient(sink, count_tokens_fn=lambda _m, _t: 0)
+    plain = mock.estimate(["u"], [llm.PhaseCall("TODAY", "narration_judge", 1, 0, 0)])
+    searching = mock.estimate(
+        ["u"], [llm.PhaseCall("TODAY", "narration_judge", 1, 0, 0, searches_per_unit=5)]
+    )
+    assert plain.total_usd == 0
+    assert searching.total_usd == pytest.approx(5 * llm.WEB_SEARCH_USD)

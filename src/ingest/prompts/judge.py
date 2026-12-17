@@ -36,7 +36,9 @@ _ENTAILED_RULE = (
     "years later\" states 1943), a pronoun or a place named a clause "
     "earlier, a list given in the same sentence. Refuse only when the "
     "claim states a fact the passage does not state, or contradicts it: a "
-    "changed value, an added detail, a cause the passage does not give. "
+    "changed value, an added detail, a cause the passage does not give, or "
+    "something the passage calls planned, unfinished or temporary told as "
+    "finished or lasting. "
     "Different wording is never a reason to refuse."
 )
 

@@ -1,26 +1,21 @@
-"""P5 judge narration: a second model decides whether each sentence of a
-narration is entailed by the story's claims.
+"""P5 check the narration: a second model reads each whole story against its claims.
 
-Docs/ingestion/rebuild-spec.md §3 (P5) and CONTEXT.md ("Narration") pin
-the shapes below.
+`check_stories(items, client)` checks every story it is given, one Batch API round per
+stage under the `narration_judge` role (never the author's model: llm's
+judge-independence gate refuses that at construction and response time). Each request
+carries one story whole: its claims, the book's full sentences they came from, and the
+narration. The judge names the sentences that say more than the claims, tell something
+temporary or unfinished as settled, or read badly.
 
-`judge_narration(story, draft, claims, client)` splits the P4 draft into
-sentences (`sentences`), judges every one in one Batch API round under
-the `narration_judge` role (never the author's model — llm's
-judge-independence gate refuses that at construction and response time),
-each prompt carrying that one sentence and the claim TEXTS only, and
-returns a `JudgedNarration`: the `model.Narration` (text, the draft's
-claims_hash and author model, a `model.NarrationVerdict` counting the
-entailed sentences and bound by SHA-256 to exactly the text judged —
-`model.bind(text)`, the binding the slice-1 validator recomputes as
-VERDICT_UNBOUND — stamped with the model id the RESPONSE reported), the
-draft's duration, and the beat's `model.Review`.
+A story with a flagged sentence is rewritten once by its author, with every flagged
+sentence and reason quoted back, and checked again. One flagged twice is held.
 """
 
 from __future__ import annotations
 
-import re
+import hashlib
 from collections.abc import Sequence
+from dataclasses import dataclass
 
 from pydantic import BaseModel, ConfigDict
 
@@ -35,37 +30,23 @@ from src.ingest.narrate import (
     NarrationDraft,
     ask_author,
     book_phrases,
-    claim_spans,
+    claim_texts,
+    copied_runs,
     draft_from,
     emitter,
-    hold,
     narration_gates,
-    resolved_claim_texts,
+    only_copying,
+    reword_copied,
+    told_line,
+    told_lines,
 )
 
-#: Output tokens requested for one P5 verdict — a boolean and a sentence, after
-#: the thinking the narration judge's Sonnet does first (tests/test_ingest_output_caps.py).
-P5_MAX_TOKENS: int = 8_000
+#: Output tokens requested for one story's check: the flags, after the thinking the
+#: judge does first (tests/test_ingest_output_caps.py).
+P5_MAX_TOKENS: int = 16_000
 
-#: What the estimate prices per verdict — a projection: most verdicts are a short
-#: answer with no thinking, a few think first.
-P5_EXPECTED_OUTPUT_TOKENS: int = 400
-
-#: Characters of the claims hash that identify a narration inside a Batch
-#: API custom_id (`n{hash}-s{index}-j{attempt}` stays far under 64).
-_CUSTOM_ID_HASH_CHARS = 16
-
-#: Where one spoken sentence ends: a terminal mark, optionally a closing
-#: quote or bracket, whitespace, then an opener. Two fixed-width
-#: lookbehinds because Python's `re` allows no variable-width one.
-_SENTENCE_END_RE = re.compile(
-    r"(?:(?<=[.!?])|(?<=[.!?][\"\u201d\u2019)]))\s+(?=[A-Z0-9\"\u201c\u2018(])"
-)
-
-#: Abbreviations whose trailing period ends no sentence.
-_ABBREVIATIONS = frozenset(
-    {"mr", "mrs", "ms", "dr", "st", "ave", "no", "jr", "sr", "prof", "mt", "ft"}
-)
+#: What the estimate prices per story checked: most answers are an empty list.
+P5_EXPECTED_OUTPUT_TOKENS: int = 150
 
 
 class JudgedNarration(BaseModel):
@@ -77,20 +58,30 @@ class JudgedNarration(BaseModel):
     narration: model.Narration
     duration_sec: int
     review: model.Review
+    #: What a held narration failed on: the refused sentences and the copied phrases.
+    failed_on: tuple[str, ...] = ()
 
 
-#: The P5 cost-estimate plan, priced PER SENTENCE (estimate it over the
-#: narration's sentences): the first judge call, the author's revise, and
-#: the re-judge. The last two rows are a CEILING — every sentence is
-#: priced as if refused once, and the revise (one per beat, not per
-#: sentence) is charged per sentence — until slice 9 measures live
-#: refusal rates.
+@dataclass(frozen=True)
+class StoryToCheck:
+    """One story as P5 reads it. `passages` are the chapters its claims cite."""
+
+    key: str
+    story: Story
+    draft: NarrationDraft
+    claims: Sequence[JudgedClaim]
+    passages: Sequence[str]
+
+
+#: The P5 cost-estimate plan, priced PER STORY: the check, the author's one rewrite,
+#: and the second check. The rates in `pricing.WRITE_PLAN`
+#: weigh the last two.
 P5_PLAN: tuple[llm.PhaseCall, ...] = (
     llm.PhaseCall(
         phase="P5",
         role="narration_judge",
         calls_per_unit=1,
-        overhead_tokens=max(1, len(prompts.JUDGE_SENTENCE_PROMPT) // 4),
+        overhead_tokens=max(1, len(prompts.CHECK_STORY_PROMPT) // 4),
         expected_output_tokens=P5_EXPECTED_OUTPUT_TOKENS,
     ),
     llm.PhaseCall(
@@ -104,494 +95,315 @@ P5_PLAN: tuple[llm.PhaseCall, ...] = (
         phase="P5",
         role="narration_judge",
         calls_per_unit=1,
-        overhead_tokens=max(1, len(prompts.JUDGE_SENTENCE_PROMPT) // 4),
+        overhead_tokens=max(1, len(prompts.CHECK_STORY_PROMPT) // 4),
         expected_output_tokens=P5_EXPECTED_OUTPUT_TOKENS,
     ),
 )
 
+#: A refused sentence and why, quoted back to the author.
+Refusal = tuple[str, str]
 
-def parse_sentence_verdict(text: str) -> dict | None:
-    """Turn one raw P5 answer into `{'entailed': bool, 'reason': str}`, or
-    None. Two keys only: P5_VERDICT_SCHEMA carries no kind — a sentence has
-    no temporal kind of its own; the P3 verdict (judge_claims.parse_verdict)
-    does, since slice 9's KIND question."""
+
+#: Why a story whose every claim is about something temporary does not play.
+OUT_OF_DATE = "out_of_date: every fact is about a closure, a renovation or a temporary move"
+
+
+def parse_check(text: str) -> tuple[list[Refusal], bool] | None:
+    """Turn one raw P5 answer into its refused sentences and whether the story is only
+    about something temporary, or None."""
     parsed = extract_json_object(text)
-    if not isinstance(parsed, dict) or set(parsed.keys()) != {"entailed", "reason"}:
+    if not isinstance(parsed, dict) or set(parsed.keys()) != {"flags", "only_temporary"}:
         return None
-    if not isinstance(parsed["entailed"], bool) or not isinstance(parsed["reason"], str):
+    if not isinstance(parsed["flags"], list) or not isinstance(parsed["only_temporary"], bool):
         return None
-    return parsed
-
-
-def _ends_with_abbreviation(piece: str) -> bool:
-    last = piece.split()[-1] if piece.split() else ""
-    if not last.endswith("."):
-        return False
-    stem = last[:-1]
-    # "John D. Rockefeller": a lone capital is an initial, never a sentence end.
-    return stem.lower() in _ABBREVIATIONS or (len(stem) == 1 and stem.isupper())
+    refusals: list[Refusal] = []
+    for flag in parsed["flags"]:
+        if not isinstance(flag, dict) or set(flag.keys()) != {"sentence", "why", "kind"}:
+            return None
+        if flag["kind"] not in prompts.FLAG_KINDS:
+            return None
+        if not isinstance(flag["sentence"], str) or not isinstance(flag["why"], str):
+            return None
+        refusals.append((flag["sentence"], f"{flag['kind']}: {flag['why']}"))
+    return refusals, parsed["only_temporary"]
 
 
 def sentences(text: str) -> list[str]:
-    """The narration's sentences, the units P5 judges one by one.
-
-    Splits at `_SENTENCE_END_RE`, re-gluing a piece that ends on a known
-    abbreviation ("St. Patrick's"). Empty or whitespace-only text yields [].
-    """
-    pieces = [piece.strip() for piece in _SENTENCE_END_RE.split(text.strip()) if piece.strip()]
-    out: list[str] = []
-    for piece in pieces:
-        if out and _ends_with_abbreviation(out[-1]):
-            out[-1] = f"{out[-1]} {piece}"
-        else:
-            out.append(piece)
-    return out
+    """The narration's sentences, as a verdict counts them."""
+    return [text[begin:end].strip() for begin, end in model.sentence_bounds(text)]
 
 
-def sentence_custom_id(draft: NarrationDraft, index: int, attempt: int) -> str:
-    """The Batch API custom_id for judging one sentence on one attempt."""
-    return f"n{draft.claims_hash[:_CUSTOM_ID_HASH_CHARS]}-s{index}-j{attempt}"
+def check_custom_id(key: str, draft: NarrationDraft, attempt: int) -> str:
+    """The Batch API custom_id for checking one story on one attempt: bound to the
+    story and its claims, and well under the API's 64 characters."""
+    digest = hashlib.sha256(f"{key}:{draft.claims_hash}".encode()).hexdigest()
+    return f"n{digest[:24]}-j{attempt}"
 
 
-def _judge_round(
-    emit: Emit,
-    story: Story,
-    draft: NarrationDraft,
-    texts: Sequence[str],
-    client: llm.ModelClient,
-    attempt: int,
-) -> list[dict]:
-    """One P5 batch round over the draft's sentences; returns each
-    sentence's parsed verdict plus the response's model id, in order.
+def _prompt(item: StoryToCheck) -> str:
+    claims = []
+    for claim in item.claims:
+        if claim.corrected_from:
+            claims.append((told_line(claim), [prompts.CORRECTED_WORDS]))
+            continue
+        words = [
+            next(
+                (
+                    gates.book_sentences(span, passage)
+                    for passage in item.passages
+                    if gates.locate_raw_span(span, passage) is not None
+                ),
+                " ".join(span.split()),
+            )
+            for span in (source.span for source in claim.sources)
+        ]
+        claims.append((told_line(claim), words))
+    return prompts.render_check_story(
+        item.story.place, item.story.title, claims, item.draft.text
+    )
 
-    The same failure contract as judge_claims: an
-    `llm.EmptyCompletion`/`llm.TruncatedCompletion`, a raw (non-LlmError)
-    `ValueError`, a `BatchFailure` for any sentence, or an unreadable
-    verdict holds the beat (a judge that cannot answer the schema is a
-    broken judge, not a refused sentence); any other `llm.LlmError` is a
-    programming error and propagates as itself.
-    """
-    split = sentences(draft.text)
-    ids = [sentence_custom_id(draft, index, attempt) for index in range(len(split))]
+
+@dataclass(frozen=True)
+class Checked:
+    refusals: list[Refusal]
+    model_id: str
+    only_temporary: bool = False
+
+
+def flag_sentences(
+    items: Sequence[StoryToCheck], client: llm.ModelClient, attempt: int
+) -> tuple[dict[str, Checked], dict[str, str]]:
+    """One batch round over every item. Returns each story's refused sentences, and the
+    stories this round could not answer with the reason: a dead request or an unreadable
+    answer fails its own story, never the others."""
+    if not items:
+        return {}, {}
     try:
         completions = client.complete_batch(
             role="narration_judge",
-            prompts=[
-                (custom_id, prompts.render_judge_sentence(
-                    sentence, texts, story.place, narration=draft.text
-                ))
-                for custom_id, sentence in zip(ids, split, strict=True)
-            ],
-            schema=prompts.P5_VERDICT_SCHEMA,
+            prompts=[(check_custom_id(i.key, i.draft, attempt), _prompt(i)) for i in items],
+            schema=prompts.P5_FLAGS_SCHEMA,
             phase="P5",
             max_tokens=P5_MAX_TOKENS,
         )
-    except (llm.EmptyCompletion, llm.TruncatedCompletion) as exc:
-        hold(emit, story, "P5", f"transport: {exc}", exc)
     except llm.LlmError:
         raise
     except ValueError as exc:
-        hold(emit, story, "P5", f"transport: {exc}", exc)
-
-    verdicts: list[dict] = []
-    for custom_id, sentence in zip(ids, split, strict=True):
+        return {}, {item.key: f"transport: {exc}" for item in items}
+    checked: dict[str, Checked] = {}
+    failed: dict[str, str] = {}
+    for item in items:
+        custom_id = check_custom_id(item.key, item.draft, attempt)
         answer = completions[custom_id]
         if isinstance(answer, llm.BatchFailure):
             detail = f": {answer.error_message}" if answer.error_message else ""
-            hold(
-                emit,
-                story,
-                "P5",
-                f"transport: batch unit {custom_id!r} {answer.result_type}{detail}",
+            failed[item.key] = f"transport: batch unit {custom_id!r} {answer.result_type}{detail}"
+            continue
+        answered = parse_check(answer.text)
+        if answered is None:
+            failed[item.key] = (
+                "schema: the judge's answer was not valid JSON matching the P5 flags schema"
             )
-        parsed = parse_sentence_verdict(answer.text)
-        if parsed is None:
-            hold(
-                emit,
-                story,
-                "P5",
-                f"schema: the judge's answer for sentence {sentence!r} was not valid "
-                "JSON matching the P5 verdict schema",
-            )
-        verdicts.append({**parsed, "sentence": sentence, "model_id": answer.model_id})
-    return verdicts
+            continue
+        refusals, only_temporary = answered
+        checked[item.key] = Checked(refusals, answer.model_id, only_temporary)
+    return checked, failed
 
 
-def _refusals(verdicts: Sequence[dict]) -> list[tuple[str, str]]:
-    return [(v["sentence"], v["reason"]) for v in verdicts if not v["entailed"]]
+def _flagged(
+    items: Sequence[StoryToCheck], client: llm.ModelClient, attempt: int
+) -> tuple[dict[str, Checked], dict[str, str]]:
+    """`flag_sentences`, with a story that got no answer asked about once more: a check
+    costs less than writing the story again."""
+    checked, failed = flag_sentences(items, client, attempt)
+    if failed:
+        found, failed = flag_sentences([i for i in items if i.key in failed], client, attempt)
+        checked |= found
+    return checked, failed
 
 
-def _judged(draft: NarrationDraft, verdicts: Sequence[dict], flags: list[str]) -> JudgedNarration:
-    entailed = sum(1 for verdict in verdicts if verdict["entailed"])
+def _with_address_refusals(item: StoryToCheck, refusals: list[Refusal]) -> list[Refusal]:
+    """The judge's refusals plus, in code, every sentence voicing an address that an
+    address-only claim gives (`gates.place_address_sentences`) that the judge did not
+    already refuse."""
+    already = {sentence for sentence, _reason in refusals}
+    return refusals + [
+        (sentence, reason)
+        for sentence, reason in gates.place_address_sentences(
+            sentences(item.draft.text), claim_texts(item.claims), item.story.place
+        )
+        if sentence not in already
+    ]
+
+
+def _judged(
+    draft: NarrationDraft, checked: Checked, flags: list[str], failed_on: Sequence[str] = ()
+) -> JudgedNarration:
+    """The narration with its verdict. A flagged sentence that is not one of the
+    narration's own still counts against it."""
+    total = len(sentences(draft.text))
+    refused = min(total, len({sentence for sentence, _reason in checked.refusals}))
     narration = model.Narration(
         text=draft.text,
         claims_hash=draft.claims_hash,
         author_model=draft.author_model,
         verdict=model.NarrationVerdict(
-            judge_model=verdicts[0]["model_id"],
-            sentences_entailed=entailed,
-            sentences_total=len(verdicts),
+            judge_model=checked.model_id,
+            sentences_entailed=total - refused,
+            sentences_total=total,
             bound_to=model.bind(draft.text),
         ),
         flags=list(flags),
     )
     review = model.Review(held=bool(flags), reason="; ".join(flags) if flags else None)
-    return JudgedNarration(narration=narration, duration_sec=draft.duration_sec, review=review)
+    return JudgedNarration(
+        narration=narration, duration_sec=draft.duration_sec, review=review,
+        failed_on=tuple(failed_on),
+    )
 
 
-def _with_address_refusals(
-    verdicts: Sequence[dict], texts: Sequence[str], refusals: list[tuple[str, str]]
-) -> list[tuple[str, str]]:
-    """The judge's refusals plus, in code, every sentence voicing an address that an
-    address-only claim gives (`gates.place_address_sentences`; OWNER RULING 2026-09-30)
-    that the judge did not already refuse."""
-    already = {sentence for sentence, _reason in refusals}
-    told = [verdict["sentence"] for verdict in verdicts]
-    return refusals + [
-        (sentence, reason)
-        for sentence, reason in gates.place_address_sentences(told, texts)
-        if sentence not in already
-    ]
+def _not_entailed(refusals: Sequence[Refusal]) -> list[str]:
+    return [f"not_entailed: {sentence!r}: {reason}" for sentence, reason in refusals]
 
 
-def _keep_first(
-    emit: Emit, story: Story, draft: NarrationDraft, verdicts: Sequence[dict], why: str
-) -> JudgedNarration:
-    """An address-only rewrite that failed (`why`: gate, judge or transport): the
-    round-one narration, which the judge passed, with its round-one verdict, unheld. A
-    bare location line is never worth a story (learning: refusing output can be the
-    regression)."""
-    emit("address_kept", {"story_slug": story.story_slug, "why": why})
-    return _judged(draft, verdicts, [])
-
-
-def _emit_refusals(emit: Emit, story: Story, attempt: int, refusals: Sequence[tuple[str, str]]):
-    for sentence, reason in refusals:
-        emit(
-            "sentence_refused",
-            {"story_slug": story.story_slug, "attempt": attempt, "sentence": sentence,
-             "reason": reason},
-        )
-
-
-def _round_many(
-    emit: Emit,
-    items: Sequence[tuple[str, Story, NarrationDraft, Sequence[str]]],
-    client: llm.ModelClient,
-    attempt: int,
-) -> tuple[dict[str, list[dict]], dict[str, str]]:
-    """One P5 batch round over EVERY item's sentences; returns each key's
-    verdicts in order, and the keys this round could not answer with the
-    reason (a per-request transport failure or an unreadable verdict).
-
-    A story that cannot be judged is held on its own — the shape
-    `judge_narration` already had, since `run.p5` caught `BeatHeld` per
-    story — so one dead request never costs the other stories in the round.
-    A failure of the round ITSELF holds every story in it, for the same
-    reason: none of them was judged.
-    """
-    split: dict[str, list[str]] = {}
-    prompts_: list[tuple[str, str]] = []
-    for key, story, draft, texts in items:
-        pieces = sentences(draft.text)
-        split[key] = pieces
-        for index, sentence in enumerate(pieces):
-            prompts_.append(
-                (
-                    sentence_custom_id(draft, index, attempt),
-                    prompts.render_judge_sentence(
-                        sentence, texts, story.place, narration=draft.text
-                    ),
-                )
-            )
-    if not prompts_:
-        return {}, {}
-    try:
-        completions = client.complete_batch(
-            role="narration_judge",
-            prompts=prompts_,
-            schema=prompts.P5_VERDICT_SCHEMA,
-            phase="P5",
-            max_tokens=P5_MAX_TOKENS,
-        )
-    except (llm.EmptyCompletion, llm.TruncatedCompletion, ValueError) as exc:
-        if isinstance(exc, llm.LlmError) and not isinstance(
-            exc, llm.EmptyCompletion | llm.TruncatedCompletion
-        ):
-            raise
-        return {}, {key: f"transport: {exc}" for key, _story, _draft, _texts in items}
-
-    verdicts: dict[str, list[dict]] = {}
-    held: dict[str, str] = {}
-    for key, _story, draft, _texts in items:
-        answers: list[dict] = []
-        for index, sentence in enumerate(split[key]):
-            answer = completions[sentence_custom_id(draft, index, attempt)]
-            if isinstance(answer, llm.BatchFailure):
-                detail = f": {answer.error_message}" if answer.error_message else ""
-                held[key] = (
-                    f"transport: batch unit "
-                    f"{sentence_custom_id(draft, index, attempt)!r} "
-                    f"{answer.result_type}{detail}"
-                )
-                break
-            parsed = parse_sentence_verdict(answer.text)
-            if parsed is None:
-                held[key] = (
-                    f"schema: the judge's answer for sentence {sentence!r} was not valid "
-                    "JSON matching the P5 verdict schema"
-                )
-                break
-            answers.append({**parsed, "sentence": sentence, "model_id": answer.model_id})
-        if key not in held:
-            verdicts[key] = answers
-    return verdicts, held
-
-
-def judge_narration_unit(
-    items: Sequence[tuple[str, Story, NarrationDraft, Sequence[JudgedClaim]]],
+def check_stories(
+    items: Sequence[StoryToCheck],
     client: llm.ModelClient,
     events: llm.EventSink | None = None,
     publishers: Sequence[str] = (),
-    passages: Sequence[str] | None = None,
-    address_check: bool = False,
-) -> tuple[dict[str, JudgedNarration], dict[str, tuple[Story, Sequence[JudgedClaim], str]]]:
-    """Judge EVERY story's narration, one round per stage.
+) -> tuple[dict[str, JudgedNarration], dict[str, str]]:
+    """Check every story; see the module docstring. Returns `(judged by key, reason by
+    key)`, the second holding the stories no answer came back for and the ones that are
+    only about something temporary (`OUT_OF_DATE`).
 
-    ONE unit's stories — `run.p5` calls this per unit, as every other phase
-    iterates, so a failed round costs at most one chunk.
+    A story flagged twice comes back judged and held, with one `not_entailed` flag per
+    refused sentence. A rewrite that fails the code gate is never checked: the story is
+    held with the first text, the only one a judge saw. The claims are never touched.
 
-    Returns `(judged by key, held by key)`, the held entry carrying what
-    `run.p5` needs to queue it. The stages are `judge_narration`'s own —
-    round 1, one author rewrite per refused story, round 2 — but the two
-    JUDGE rounds carry the whole unit, where `run.p5` used to spend one
-    round per story: 49 of them at a median 1.2 minutes, 1h18 of a 3h41
-    chunk (job 32d5c8de…). The rewrites stay per story because they are
-    sync author calls, seconds each, not batch rounds.
-
-    `sentence_custom_id` is content-derived (the draft's claims_hash), so two
-    stories whose resolved claim TEXTS are byte-identical would share ids.
-    `gates.every_claim_once` makes the claim sets disjoint, so it cannot
-    happen today — but nothing enforces the texts themselves.
+    A rewrite only the address check asked for that then fails keeps the first text,
+    unheld: a bare location line is never worth a story.
     """
     emit = emitter(events)
-    texts = {key: resolved_claim_texts(claims) for key, _story, _draft, claims in items}
-    by_key = {key: (story, draft, claims) for key, story, draft, claims in items}
-
     judged: dict[str, JudgedNarration] = {}
-    held: dict[str, tuple[Story, Sequence[JudgedClaim], str]] = {}
+    failed: dict[str, str] = {}
 
-    round_one = [(key, story, draft, texts[key]) for key, story, draft, _claims in items]
-    verdicts, failed = _round_many(emit, round_one, client, attempt=1)
-    for key, reason in failed.items():
-        story, _draft, claims = by_key[key]
-        hold_reason = f"P5 {reason}"
-        emit("beat_held", {"story_slug": story.story_slug, "phase": "P5", "reason": hold_reason})
-        held[key] = (story, claims, hold_reason)
+    def lose(item: StoryToCheck, reason: str) -> None:
+        failed[item.key] = f"P5 {reason}"
+        _emit_held(emit, item, failed[item.key])
 
-    rewritten: list[tuple[str, Story, NarrationDraft, Sequence[str]]] = []
-    first_refusals: dict[str, list[tuple[str, str]]] = {}
-    first_verdicts: dict[str, list[dict]] = {}
-    # Stories whose rewrite only the address check asked for: any failure of the
-    # rewrite keeps the round-one narration, unheld (`_keep_first`).
+    def hold_judged(item: StoryToCheck, result: JudgedNarration) -> None:
+        judged[item.key] = result
+        _emit_held(emit, item, result.review.reason)
+
+    def keep_first(item: StoryToCheck, why: str) -> None:
+        emit("address_kept", {"story_slug": item.story.story_slug, "why": why})
+        judged[item.key] = _judged(item.draft, first[item.key], [])
+
+    first, unanswered = _flagged(items, client, attempt=1)
     address_only: set[str] = set()
-    for key, story_verdicts in verdicts.items():
-        story, draft, claims = by_key[key]
-        refusals = _refusals(story_verdicts)
-        if address_check:
-            judge_refused = bool(refusals)
-            refusals = _with_address_refusals(story_verdicts, texts[key], refusals)
-            if refusals and not judge_refused:
-                address_only.add(key)
+    rewritten: list[StoryToCheck] = []
+    by_key = {item.key: item for item in items}
+    for item in items:
+        if item.key in unanswered:
+            lose(item, unanswered[item.key])
+            continue
+        if first[item.key].only_temporary:
+            failed[item.key] = OUT_OF_DATE
+            continue
+        refusals = _with_address_refusals(item, first[item.key].refusals)
         if not refusals:
-            judged[key] = _judged(draft, story_verdicts, [])
+            judged[item.key] = _judged(item.draft, first[item.key], [])
             continue
-        first_verdicts[key] = story_verdicts
-        _emit_refusals(emit, story, 1, refusals)
-        first_refusals[key] = refusals
-        text, author_model = ask_author(
-            emit,
-            story,
-            client,
-            prompts.render_narrate_revise(
-                story.place, story.title, texts[key], draft.text, refusals,
-                book_phrases(claims, list(passages) if passages else claim_spans(claims)),
-            ),
-            phase="P5",
-        )
-        rewrite = draft_from(text, claims, author_model)
+        if not first[item.key].refusals:
+            address_only.add(item.key)
+        _emit_refusals(emit, item, 1, refusals)
+        try:
+            rewrite = _rewrite(emit, item, refusals, client)
+        except BeatHeld as held:
+            if item.key in address_only:
+                keep_first(item, "transport")
+            else:
+                failed[item.key] = held.reason
+            continue
         gate_reasons = narration_gates(
-            rewrite.text, list(passages) if passages else claim_spans(claims), publishers
+            rewrite.text, item.passages, publishers, claim_texts(item.claims)
         )
-        if gate_reasons:
-            emit(
-                "narration_refused",
-                {"story_slug": story.story_slug, "attempt": 2, "reasons": list(gate_reasons)},
-            )
-            if key in address_only:
-                judged[key] = _keep_first(emit, story, draft, story_verdicts, "gate")
+        if only_copying(gate_reasons) and item.key not in address_only:
+            try:
+                text, gate_reasons = reword_copied(
+                    emit, item.story, client, rewrite.text, item.claims, item.passages,
+                    publishers, phase="P5",
+                )
+            except BeatHeld as held:
+                failed[item.key] = held.reason
                 continue
-            flags = [f"not_entailed: {sentence!r}: {reason}" for sentence, reason in refusals]
-            flags.extend(f"gate: {reason}" for reason in gate_reasons)
-            # The round-ONE text with its round-one verdict: the only text a
-            # judge actually saw.
-            judged[key] = _judged(draft, story_verdicts, flags)
-            emit(
-                "beat_held",
-                {
-                    "story_slug": story.story_slug,
-                    "phase": "P5",
-                    "reason": judged[key].review.reason,
-                },
+            rewrite = draft_from(text, item.claims, rewrite.author_model)
+        if not gate_reasons:
+            rewritten.append(
+                StoryToCheck(item.key, item.story, rewrite, item.claims, item.passages)
             )
             continue
-        rewritten.append((key, story, rewrite, texts[key]))
+        emit("narration_refused", {
+            "story_slug": item.story.story_slug, "attempt": 2, "reasons": list(gate_reasons),
+        })
+        if item.key in address_only:
+            keep_first(item, "gate")
+            continue
+        flags = _not_entailed(refusals) + [f"gate: {reason}" for reason in gate_reasons]
+        copied = [run["text"] for run in copied_runs(rewrite.text, item.passages)]
+        hold_judged(item, _judged(
+            item.draft, first[item.key], flags, copied or [s for s, _reason in refusals]
+        ))
 
-    if rewritten:
-        second, failed_two = _round_many(emit, rewritten, client, attempt=2)
-        for key, reason in failed_two.items():
-            story, first_draft, claims = by_key[key]
-            if key in address_only:
-                judged[key] = _keep_first(
-                    emit, story, first_draft, first_verdicts[key], "transport"
-                )
-                continue
-            hold_reason = f"P5 {reason}"
-            emit(
-                "beat_held",
-                {"story_slug": story.story_slug, "phase": "P5", "reason": hold_reason},
-            )
-            held[key] = (story, claims, hold_reason)
-        for key, _story, rewrite, _texts in rewritten:
-            if key not in second:
-                continue
-            story, first_draft, _claims = by_key[key]
-            story_verdicts = second[key]
-            refusals = _refusals(story_verdicts)
-            if not refusals:
-                judged[key] = _judged(rewrite, story_verdicts, [])
-                continue
-            _emit_refusals(emit, story, 2, refusals)
-            if key in address_only:
-                judged[key] = _keep_first(emit, story, first_draft, first_verdicts[key], "judge")
-                continue
-            flags = [f"not_entailed: {sentence!r}: {reason}" for sentence, reason in refusals]
-            judged[key] = _judged(rewrite, story_verdicts, flags)
-            emit(
-                "beat_held",
-                {
-                    "story_slug": story.story_slug,
-                    "phase": "P5",
-                    "reason": judged[key].review.reason,
-                },
-            )
-
-    return judged, held
+    second, unanswered = _flagged(rewritten, client, attempt=2)
+    for item in rewritten:
+        original = by_key[item.key]
+        if item.key in unanswered:
+            if item.key in address_only:
+                keep_first(original, "transport")
+            else:
+                lose(item, unanswered[item.key])
+            continue
+        refusals = second[item.key].refusals
+        if not refusals:
+            judged[item.key] = _judged(item.draft, second[item.key], [])
+            continue
+        _emit_refusals(emit, item, 2, refusals)
+        if item.key in address_only:
+            keep_first(original, "judge")
+            continue
+        hold_judged(item, _judged(
+            item.draft, second[item.key], _not_entailed(refusals), [s for s, _why in refusals]
+        ))
+    return judged, failed
 
 
-def judge_narration(
-    story: Story,
-    draft: NarrationDraft,
-    claims: Sequence[JudgedClaim],
-    client: llm.ModelClient,
-    events: llm.EventSink | None = None,
-    publishers: Sequence[str] = (),
-    passages: Sequence[str] | None = None,
-    address_check: bool = False,
-    told: Sequence[str] = (),
-) -> JudgedNarration:
-    """Judge the draft sentence by sentence; see the module docstring. A revise is
-    told `told`, the facts another story already tells at the place.
+def _emit_held(emit: Emit, item: StoryToCheck, reason: str | None) -> None:
+    emit("beat_held", {"story_slug": item.story.story_slug, "phase": "P5", "reason": reason})
 
-    Round 1 judges every sentence in one P5 batch. Each refused sentence
-    emits `sentence_refused`; if there are any, the AUTHOR is asked ONCE
-    (a sync P4 call, `prompts.render_narrate_revise`, every refused
-    sentence and reason quoted back) to rewrite the narration from the
-    same claims; the rewrite must pass the P4 code gate
-    (`narrate.narration_gates`), and every sentence of it is judged in a
-    second P5 batch. The round-two verdict is what comes out, bound to
-    the new text.
 
-    A sentence still refused in round two sets one `not_entailed` flag
-    per refused sentence (the judge's second reason quoted), `review.held`
-    with those flags as its reason, and emits `beat_held` for phase P5 —
-    but RETURNS the judged narration rather than raising: unlike a P4
-    hold, there is a judged record for the reviewer to see. A rewrite that
-    fails the code gate is never judged: the beat is held the same way
-    with a `gate` flag per reason beside the round-one `not_entailed`
-    flags, and the narration that comes out is the ROUND-ONE text with
-    its round-one verdict — the only text a judge actually saw. The claims
-    are never touched: P5 has no claim call to make, and a narration that
-    cannot be entailed by its claims is a narration problem.
-    """
-    emit = emitter(events)
-    texts = resolved_claim_texts(claims)
+def _emit_refusals(
+    emit: Emit, item: StoryToCheck, attempt: int, refusals: Sequence[Refusal]
+) -> None:
+    for sentence, reason in refusals:
+        emit("sentence_refused", {
+            "story_slug": item.story.story_slug, "attempt": attempt, "sentence": sentence,
+            "reason": reason,
+        })
 
-    verdicts = _judge_round(emit, story, draft, texts, client, attempt=1)
-    refusals = _refusals(verdicts)
-    address_only = False
-    if address_check:
-        judge_refused = bool(refusals)
-        refusals = _with_address_refusals(verdicts, texts, refusals)
-        address_only = bool(refusals) and not judge_refused
-    if not refusals:
-        return _judged(draft, verdicts, [])
-    first_verdicts = verdicts
-    _emit_refusals(emit, story, 1, refusals)
 
+def _rewrite(
+    emit: Emit, item: StoryToCheck, refusals: list[Refusal], client: llm.ModelClient
+) -> NarrationDraft:
+    """The author's one rewrite, with every refused sentence quoted back."""
     text, author_model = ask_author(
         emit,
-        story,
+        item.story,
         client,
         prompts.render_narrate_revise(
-            story.place, story.title, texts, draft.text, refusals,
-            book_phrases(claims, list(passages) if passages else claim_spans(claims)),
-            told,
+            item.story.place, item.story.title, told_lines(item.claims), item.draft.text,
+            refusals, book_phrases(item.claims, item.passages),
         ),
         phase="P5",
     )
-    rewrite = draft_from(text, claims, author_model)
-    gate_reasons = narration_gates(
-        rewrite.text, list(passages) if passages else claim_spans(claims), publishers
-    )
-    if gate_reasons:
-        emit(
-            "narration_refused",
-            {"story_slug": story.story_slug, "attempt": 2, "reasons": list(gate_reasons)},
-        )
-        if address_only:
-            return _keep_first(emit, story, draft, first_verdicts, "gate")
-        flags = [f"not_entailed: {sentence!r}: {reason}" for sentence, reason in refusals]
-        flags.extend(f"gate: {reason}" for reason in gate_reasons)
-        judged = _judged(draft, verdicts, flags)
-        emit(
-            "beat_held",
-            {"story_slug": story.story_slug, "phase": "P5", "reason": judged.review.reason},
-        )
-        return judged
-    # An address-only rewrite whose re-judging dies is KEPT, not held, so its
-    # `beat_held` (emitted by `narrate.hold` before it raises) must not reach the job
-    # report, which counts those events as holds.
-    def emit_two(kind: str, payload: dict) -> None:
-        if not (address_only and kind == "beat_held"):
-            emit(kind, payload)
-
-    try:
-        verdicts = _judge_round(emit_two, story, rewrite, texts, client, attempt=2)
-    except BeatHeld:
-        if not address_only:
-            raise
-        return _keep_first(emit, story, draft, first_verdicts, "transport")
-    refusals = _refusals(verdicts)
-    if not refusals:
-        return _judged(rewrite, verdicts, [])
-    _emit_refusals(emit, story, 2, refusals)
-    if address_only:
-        return _keep_first(emit, story, draft, first_verdicts, "judge")
-    flags = [f"not_entailed: {sentence!r}: {reason}" for sentence, reason in refusals]
-    judged = _judged(rewrite, verdicts, flags)
-    emit(
-        "beat_held",
-        {"story_slug": story.story_slug, "phase": "P5", "reason": judged.review.reason},
-    )
-    return judged
+    return draft_from(text, item.claims, author_model)
