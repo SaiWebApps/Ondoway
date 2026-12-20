@@ -190,7 +190,8 @@ check_db = @echo " $(LOCAL_DBS) " | grep -q " $(DB) " || \
 	aura-resume-proof flutter-test clean \
 	_track-pure _track-db _track-db-live _track-devgraph _track-surfaces \
 	_track-tour-quality _test-golden _test-grade _test-invariants _test-cloud \
-	ingest-job ingest-stories ingest-repair ingest-job-summary ingest-replay
+	ingest-job ingest-stories ingest-add-book ingest-refresh ingest-repair \
+	ingest-job-summary ingest-replay
 
 # ════════════════════════════════════════════════════════════════════════════
 #  QUICKSTART
@@ -565,11 +566,11 @@ tour-batch-review-live: ## Execute an approved semantic-review plan with fresh R
 # 50 output tokens a second, half the rate a long chapter's first P2 answer runs at.
 INGEST_SYNC_TIMEOUT_S ?= 1500
 
-ingest-job: ## ONE book's checked facts on the LIVE client into the gitignored data-ingest/ root (spends). Usage: make ingest-job CITY=new_york CHUNK_DIR=Books/new_york/lonely-planet-new-york-city ARGS="--chunk chunk-07-upper-east-side --as-of 2023 [--yes]". Prints the estimate and stops unless --yes.
+ingest-job: ## ONE book's checked facts on the LIVE client into the gitignored data-ingest/ root (spends). Usage: make ingest-job CITY=new_york CHUNK_DIR=Books/new_york/lonely-planet-new-york-city [DATA_ROOT=data-ingest] ARGS="--chunk chunk-07-upper-east-side --as-of 2023 [--yes]". Prints the estimate and stops unless --yes.
 	@test -n "$(CITY)" || { echo "ERROR: CITY is required." >&2; exit 2; }
 	@test -n "$(CHUNK_DIR)" || { echo "ERROR: CHUNK_DIR is required (a Books/<city>/<book> dir with a manifest.json)." >&2; exit 2; }
 	@$(PREFLIGHT) --label ingest-job $(PRE_PY) render-key
-	@$(RENDER_LOCAL_EXEC) env INGEST_PROVIDER=anthropic INGEST_DATA_ROOT=data-ingest \
+	@$(RENDER_LOCAL_EXEC) env INGEST_PROVIDER=anthropic INGEST_DATA_ROOT=$(or $(DATA_ROOT),data-ingest) \
 		ONDOWAY_BATCH_REVIEW_TIMEOUT_S=$(INGEST_SYNC_TIMEOUT_S) \
 		uv run python scripts/ingest_job.py --city $(CITY) --chunk-dir $(CHUNK_DIR) $(ARGS)
 
@@ -580,6 +581,21 @@ ingest-stories: ## Match the facts of finished book jobs at each place, then wri
 	@$(RENDER_LOCAL_EXEC) env INGEST_PROVIDER=anthropic INGEST_DATA_ROOT=$(or $(DATA_ROOT),data-ingest) \
 		ONDOWAY_BATCH_REVIEW_TIMEOUT_S=$(INGEST_SYNC_TIMEOUT_S) \
 		uv run python scripts/ingest_job.py --city $(CITY) $(foreach j,$(JOBS),--facts-from $(j)) $(ARGS)
+
+ingest-add-book: ## Add one finished book job to a city's stories, rebuilding only the places it touches, on the LIVE client (spends). Usage: make ingest-add-book CITY=new_york BOOK=<book job id> [DATA_ROOT=data-ingest] [ARGS=--yes]. Prints the estimate and stops unless --yes.
+	@test -n "$(CITY)" || { echo "ERROR: CITY is required." >&2; exit 2; }
+	@test -n "$(BOOK)" || { echo "ERROR: BOOK (the finished book job id) is required." >&2; exit 2; }
+	@$(PREFLIGHT) --label ingest-add-book $(PRE_PY) render-key
+	@$(RENDER_LOCAL_EXEC) env INGEST_PROVIDER=anthropic INGEST_DATA_ROOT=$(or $(DATA_ROOT),data-ingest) \
+		ONDOWAY_BATCH_REVIEW_TIMEOUT_S=$(INGEST_SYNC_TIMEOUT_S) \
+		uv run python scripts/ingest_job.py --city $(CITY) --add-book $(BOOK) $(ARGS)
+
+ingest-refresh: ## Look up again every fact of a city whose look-up is over a year old, and rewrite only the stories whose telling changed, on the LIVE client (spends). Usage: make ingest-refresh CITY=new_york [DATA_ROOT=data-ingest] [ARGS=--yes]. Prints the estimate and stops unless --yes.
+	@test -n "$(CITY)" || { echo "ERROR: CITY is required." >&2; exit 2; }
+	@$(PREFLIGHT) --label ingest-refresh $(PRE_PY) render-key
+	@$(RENDER_LOCAL_EXEC) env INGEST_PROVIDER=anthropic INGEST_DATA_ROOT=$(or $(DATA_ROOT),data-ingest) \
+		ONDOWAY_BATCH_REVIEW_TIMEOUT_S=$(INGEST_SYNC_TIMEOUT_S) \
+		uv run python scripts/ingest_job.py --city $(CITY) --refresh $(ARGS)
 
 ingest-repair: ## Write some stories of a finished stories job again, leaving every other one as it is, on the LIVE client (spends). Usage: make ingest-repair CITY=new_york JOB=<stories job id> STORIES=<json list of story keys> [DATA_ROOT=data-ingest] [ARGS=--yes]. Prints the estimate and stops unless --yes.
 	@test -n "$(CITY)" || { echo "ERROR: CITY is required." >&2; exit 2; }

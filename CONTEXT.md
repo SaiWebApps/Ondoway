@@ -65,6 +65,26 @@ fiction (a film or book set at the place, told as fiction), disputed (real
 sources disagree, told as a range or both views).
 _Avoid_: confidence, verified, doubtful
 
+**Look-up**:
+What is known about a fact from outside its book: its fact label, the
+sentence to tell, its sources and the day it was checked. A person or the
+engine makes it; the freshest answer wins, and none is trusted after a year.
+_Avoid_: verification, fact-check result
+
+**Adding a book**:
+Putting one more book's facts into a city whose stories earlier books wrote.
+Only the places the new book touches are rebuilt; every other story stays as
+it is. Books go in one at a time, the first one included.
+_Avoid_: re-ingest, merge run
+
+**Refresh**:
+The yearly run that looks up again every fact whose look-up is over a year
+old, and rewrites only the stories whose telling changed.
+
+**Edited story**:
+A story someone changed by hand after the engine wrote it. A run that would
+rebuild its place stops and names it; facts are fixed through look-ups.
+
 ## Doors and hours
 
 **Door**:

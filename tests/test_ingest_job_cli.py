@@ -447,6 +447,37 @@ def test_the_stories_job_is_priced_first_then_writes_and_says_what_became_of_eac
     ]
 
 
+def test_a_refresh_asks_only_what_is_over_a_year_old_and_keeps_unchanged_stories(
+    tmp_path, monkeypatch, capsys
+):
+    ws = _mock_env(tmp_path, monkeypatch)
+    assert ingest_job.main([*_common(ws), "--refresh"]) == 2
+    assert "no stories from the engine yet" in capsys.readouterr().out
+    assert ingest_job.main([*ws["argv"], "--yes"]) == 0
+    assert ingest_job.main([*_stories_job(ws), "--yes"]) == 0
+    capsys.readouterr()
+
+    assert ingest_job.main([*_common(ws), "--refresh", "--yes"]) == 0
+    out = capsys.readouterr().out
+    assert "stories kept as they were (facts unchanged): 1" in out
+    calls_line = next(line for line in out.splitlines() if line.startswith("calls:"))
+    # Nothing is looked up again and no story is written or checked again.
+    assert all(f"{p} est={n} act=0" in calls_line
+               for p, n in (("TODAY", 1), ("P4", 3), ("P5", 2)))
+
+
+def test_adding_a_book_the_city_already_has_is_refused(tmp_path, monkeypatch, capsys):
+    ws = _mock_env(tmp_path, monkeypatch)
+    assert ingest_job.main([*ws["argv"], "--yes"]) == 0
+    assert ingest_job.main([*_stories_job(ws), "--yes"]) == 0
+    [book] = [j for j in _jobs_on_disk(ws)
+              if json.loads((ws["data_root"] / script_mod.CITY / "jobs" / j / "job.json")
+                            .read_text())["source"]["kind"] == "book"]
+    capsys.readouterr()
+    assert ingest_job.main([*_common(ws), "--add-book", book, "--yes"]) == 2
+    assert "already has the stories" in capsys.readouterr().out
+
+
 def test_a_story_that_cannot_be_written_is_on_disk_whole_for_later(tmp_path, monkeypatch, capsys):
     """The review queue lives in the process; the held file is what survives it."""
     ws = _mock_env(tmp_path, monkeypatch)

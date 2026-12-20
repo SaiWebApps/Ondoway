@@ -77,17 +77,24 @@ LOOK_UP_PROMPT = (
     'tell is "" for a fact left out. sources lists the pages you used; it is empty only for '
     "settled history kept in the book's words, or a fact left out. why is one plain "
     "sentence for the record.\n\n"
-    "Facts:\n{facts}"
+    "{settled}Facts:\n{facts}"
 )
 
 
 def render_look_up(
-    place: str, title: str, today: str, facts: Sequence[tuple[str, int, str, str]]
+    place: str, title: str, today: str, facts: Sequence[tuple[str, int, str, str]],
+    settled: Sequence[str] = (),
 ) -> str:
-    """Render LOOK_UP_PROMPT over `(id, book's year, fact, book's words)` each."""
+    """Render LOOK_UP_PROMPT over `(id, book's year, fact, book's words)` each, with the
+    tellings already settled in the story, which every answer keeps to."""
     lines = "\n".join(
         f"- {ref} [{year}]: {text}\n  book's words: {words}" for ref, year, text, words in facts
     )
+    block = (
+        "Already settled in this story (do not answer these again; keep every detail you "
+        "give the same as here):\n" + "\n".join(f"- {line}" for line in settled) + "\n\n"
+        if settled else ""
+    )
     rendered = LOOK_UP_PROMPT.replace("{place}", place).replace("{title}", title)
-    rendered = rendered.replace("{today}", today)
+    rendered = rendered.replace("{today}", today).replace("{settled}", block)
     return rendered.replace("{facts}", lines)

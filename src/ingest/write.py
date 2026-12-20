@@ -4,13 +4,16 @@
 
 - TODAY: every fact is looked up online (`still_true`) and told the way its look-up says:
   in the look-up's own sentence, which holds only what was confirmed, or not at all. A
-  person's look-up (`lookups`) outranks the engine's. A story none of whose facts can be
+  person's fresh look-up (`lookups`) outranks the engine's. A fact an earlier run looked up
+  less than a year ago is not asked again. A story none of whose facts can be
   confirmed, or whose look-up never came back, is left out: nothing is told unchecked.
 - MATCH: the facts of each place are matched across all the books (`match`), so each fact
   is told in one story. A fact is in one group at most, so what is left is matched once
   more. A story left too thin joins one on its subject. A fact the books disagree on plays
   nowhere and goes to a person.
-- P4 write and P5 check every story. A story held by either gets one fresh try, then one
+- P4 write and P5 check every story whose facts changed. A story whose facts the writer
+  would read exactly as an engine story at its place was written from keeps that story's
+  checked narration. A story held by either gets one fresh try, then one
   without the facts it keeps failing on; one held again is left out of tours and recorded,
   and so is one that is only about a closure, a renovation or a temporary move that may be
   long over.
@@ -338,6 +341,21 @@ def assemble_record(city: str, told: ToldStory, narration: JudgedNarration) -> m
     )
 
 
+def refuse_edited(city_dir: Path, places: set[str]) -> None:
+    """Raise JobRefused when a story at one of `places` was changed by hand since the engine
+    wrote it: rebuilding the place would tell its facts twice, and a fix belongs in a
+    look-up, which every run respects."""
+    edited = sorted(
+        row["beat_id"] for row in city_files.edited_rows(city_dir)
+        if row.get("poi_name") in places
+    )
+    if edited:
+        raise JobRefused(
+            f"these stories were changed by hand since the engine wrote them: {edited}; fix a "
+            "story through a look-up, then put the engine's version back or remove it"
+        )
+
+
 def records_left_alone(
     records: Sequence[dict[str, Any]], chapters: set[tuple[str, str]], places: set[str]
 ) -> list[dict[str, Any]]:
@@ -369,6 +387,10 @@ class CityStage(Stage):
     #: What the job can call, priced before it starts.
     plan = pricing.WRITE_PLAN
 
+    #: Whether a run trusts the look-ups and narrations earlier runs made. A repair redoes
+    #: its stories on purpose, so it does not.
+    reuses_earlier_work: bool = True
+
     def read_books(self) -> list[BookFacts]:
         return read_facts(self.job, self.store)
 
@@ -376,7 +398,11 @@ class CityStage(Stage):
         self.books = books
         self.publishers = sorted({name for book in books for name in book.publishers})
         self.chunks_root = books[0].chunks_root
-        self.looked_up = lookups.load(self.city_dir)
+        self.looked_up = lookups.load(self.city_dir, date.today())
+        self.remembered = (
+            lookups.load_remembered(self.city_dir, date.today())
+            if self.reuses_earlier_work else {}
+        )
 
     def read_stories(self) -> tuple[list[ToldStory], list[dict[str, Any]]]:
         """The stories to write, and the engine's records to leave as they are."""
@@ -384,6 +410,7 @@ class CityStage(Stage):
             [told for book in self.books for told in book.stories], load_pois(self.city_dir)
         )
         chapters = {(u.source_id, u.chunk) for book in self.books for u in book.units}
+        refuse_edited(self.city_dir, set(by_place(stories)))
         return stories, records_left_alone(
             city_files.load(self.city_dir).engine_records, chapters, set(by_place(stories))
         )
@@ -429,17 +456,22 @@ class CityStage(Stage):
         self, told: ToldStory, found: dict[str, lookups.Lookup]
     ) -> list[JudgedClaim]:
         """The story's facts as their look-ups say to tell them. A person's look-up outranks
-        the engine's; a fact neither settles is never told."""
+        this run's, which outranks one the engine remembers; a fact none settles is never
+        told."""
         kept = []
         for claim in told.claims:
-            lookup = self.looked_up.get(claim.draft.text) or found.get(claim.draft.claim_id)
+            text, claim_id = claim.draft.text, claim.draft.claim_id
+            lookup = (
+                self.looked_up.get(text) or found.get(claim_id) or self.remembered.get(text)
+            )
             if lookup is not None and (told_as := lookups.settled(claim, lookup)) is not None:
                 kept.append(told_as)
         return kept
 
     def _look_up(self, stories: Sequence[ToldStory]) -> dict[str, Any]:
         """Look up every story's facts, one round per chapter, so a failed round costs at
-        most one chapter's answers. A fact a person has looked up is not asked again."""
+        most one chapter's answers. A fact a person has looked up, or the engine remembers, is
+        not asked again; what this run finds is remembered for the next."""
         output: dict[str, Any] = {
             "asked_on": date.today().isoformat(), "found": {}, "why": {}, "left_out": [],
             **self.so_far("TODAY"),
@@ -451,11 +483,20 @@ class CityStage(Stage):
                 if told.chapter == chapter and told.key not in output["found"]
                 and told.key not in output["left_out"]
             ]
+            known = self.remembered | self.looked_up
             questions = {
-                told.key: still_true.Question(told.key, told.story.place, told.story.title, tuple(
-                    (claim, self._book_sentence(claim)) for claim in told.claims
-                    if claim.draft.text not in self.looked_up
-                ))
+                told.key: still_true.Question(
+                    told.key, told.story.place, told.story.title,
+                    tuple(
+                        (claim, self._book_sentence(claim)) for claim in told.claims
+                        if claim.draft.text not in known
+                    ),
+                    tuple(
+                        tell for claim in told.claims
+                        if claim.draft.text in known
+                        and (tell := known[claim.draft.text].tell) is not None
+                    ),
+                )
                 for told in batch
             }
             found, unanswered = still_true.ask(
@@ -483,6 +524,10 @@ class CityStage(Stage):
                     )
             self.progress("TODAY", output)
         self.done("TODAY", output)
+        lookups.remember(self.city_dir, [
+            lookups.Lookup.model_validate(raw)
+            for looked in output["found"].values() for raw in looked.values()
+        ])
         return output
 
     def _record_look_up(
@@ -670,15 +715,48 @@ class CityStage(Stage):
         saved = self.output("P4")
         if saved is None:
             saved = self._write_all(stories)
+        self.reused = {
+            key: JudgedNarration.model_validate(raw)
+            for key, raw in saved.get("reused", {}).items()
+        }
         drafts = {k: NarrationDraft.model_validate(d) for k, d in saved["drafts"].items()}
         return drafts, without_facts(stories, saved["skipped"])
+
+    def _carried_over(self, stories: Sequence[ToldStory]) -> dict[str, Any]:
+        """The checked narration of every story whose facts the writer would read exactly as
+        an engine story on disk at its place was written from, by story key."""
+        if not self.reuses_earlier_work:
+            return {}
+        written = city_files.load_written(self.city_dir)
+        by_print = {
+            (record["poi_name"], written[record["beat_id"]]): record
+            for record in city_files.load(self.city_dir).engine_records
+            if record["beat_id"] in written and not (record.get("review") or {}).get("held")
+        }
+        carried = {}
+        for told in stories:
+            record = by_print.get((told.story.place, narrate.written_from(told.claims)))
+            if record is None:
+                continue
+            carried[told.key] = dump(JudgedNarration(
+                narration=model.Narration.model_validate(record["narration"]),
+                duration_sec=record["duration_sec"], review=model.Review(),
+            ))
+            self.emit("story_reused", {
+                "story_slug": told.story.story_slug, "place": told.story.place,
+                "beat_id": record["beat_id"],
+            })
+        return carried
 
     def _write_all(self, stories: Sequence[ToldStory]) -> dict[str, Any]:
         output: dict[str, Any] = {
             "drafts": {}, "skipped": {}, "left_out": [], **self.so_far("P4")
         }
+        if "reused" not in output:
+            output["reused"] = self._carried_over(stories)
         for told in stories:
-            if told.key in output["drafts"] or told.key in output["left_out"]:
+            if (told.key in output["drafts"] or told.key in output["left_out"]
+                    or told.key in output["reused"]):
                 continue
             draft, held = self._write(told)
             if draft is None:
@@ -742,7 +820,7 @@ class CityStage(Stage):
         narrations = {
             k: JudgedNarration.model_validate(n) for k, n in saved["narrations"].items()
         }
-        return narrations, without_facts(stories, saved["skipped"])
+        return narrations | self.reused, without_facts(stories, saved["skipped"])
 
     def _check_all(
         self, stories: Sequence[ToldStory], drafts: dict[str, NarrationDraft]
@@ -903,6 +981,19 @@ class CityStage(Stage):
             )
         self.city_dir.mkdir(parents=True, exist_ok=True)
         city_files.commit(self.city_dir, writing, self._book_log(beats), self.chunks_root)
+        kept = {record["beat_id"] for record in writing}
+        city_files.save_written(self.city_dir, {
+            **{
+                beat_id: fingerprint
+                for beat_id, fingerprint in city_files.load_written(self.city_dir).items()
+                if beat_id in kept
+            },
+            **{
+                beat.beat_id: narrate.written_from(told.claims)
+                for told in stories
+                if (beat := beats.get(told.key)) is not None and beat.beat_id not in held
+            },
+        })
         for key, beat in beats.items():
             if beat.beat_id in held:
                 found = held[beat.beat_id]
@@ -928,6 +1019,12 @@ class CityStage(Stage):
             if path.is_file()
             else {"city": self.job.city, "books_processed": []}
         )
+        # A book written again replaces its entry, so each book is listed once.
+        logged = {book.job.id for book in self.books}
+        log["books_processed"] = [
+            entry for entry in log["books_processed"]
+            if entry.get("facts_job_id") not in logged
+        ]
         for book in self.books:
             log["books_processed"].append({
                 "book_title": book.title,

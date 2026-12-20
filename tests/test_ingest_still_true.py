@@ -82,6 +82,17 @@ def test_the_checker_searches_with_todays_date_each_facts_year_and_its_books_wor
     assert "TODAY" in llm.PHASE_TOOLS
 
 
+def test_the_checker_sees_what_is_already_settled_in_the_story_and_keeps_to_it():
+    settled = ("The hall stands at 12 Quay Street.",)
+    rendered = prompts.render_look_up("The Hall", "A Hall of Firsts", "15 December 2026",
+                                      [("f01", 2002, FACTS[1], TEXT)], settled)
+    assert "Already settled in this story" in rendered and settled[0] in rendered
+    assert "Already settled" not in prompts.render_look_up("The Hall", "T", "d", [])
+    plain = still_true.Question("k", "p", "t", QUESTION.facts)
+    told = still_true.Question("k", "p", "t", QUESTION.facts, settled)
+    assert still_true.custom_id(plain, 1) != still_true.custom_id(told, 1)
+
+
 def test_every_fact_comes_back_with_its_label_its_telling_and_its_sources():
     found, unanswered, _sent = ask(answer(*ALL_THREE, prose="I searched three pages. "))
     assert unanswered == {}

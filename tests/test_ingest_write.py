@@ -7,6 +7,7 @@ network, no spend."""
 from __future__ import annotations
 
 import json
+from datetime import date
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -62,7 +63,8 @@ class City:
     """Two finished book jobs and everything a city job over them needs."""
 
     def __init__(
-        self, tmp_path: Path, *, new_place: bool = False, store: jobs.IngestJobStore | None = None
+        self, tmp_path: Path, *, new_place: bool = False, store: jobs.IngestJobStore | None = None,
+        places: dict[str, str] | None = None,
     ) -> None:
         self.books, self.data = tmp_path / "Books" / CITY, tmp_path / "data"
         self.store = store or jobs.IngestJobStore()
@@ -83,7 +85,8 @@ class City:
             claims = [self._claim(unit, n, *pair)
                       for n, pair in enumerate(zip(facts, spans, strict=True), 1)]
             story = Story(
-                title=title, story_slug=slug, place=PLACE, new_poi=new_place,
+                title=title, story_slug=slug, place=(places or {}).get(book, PLACE),
+                new_poi=new_place,
                 lenses=["hidden_history"], beat_type="anecdote", enrichment=Enrichment(),
                 claim_ids=[c.draft.claim_id for c in claims],
             )
@@ -114,13 +117,38 @@ class City:
     def run(
         self, *, groups: list[dict], told: list[str], checks: list[tuple], again: list[dict] = (),
         temporary: tuple[str, ...] = (), looked: dict[str, dict[str, dict]] | None = None,
+        books: list[str] | None = None,
     ) -> jobs.IngestJob:
         """A city job: the matcher's groups in its two looks, the author's narrations in
         call order, and one `(key, narration, claim texts, attempt, flags)` per story check.
         `looked` gives, by story key and fact handle, what the look-up says of a fact; every
         other fact is confirmed in its book's words.
-        `temporary` names the stories the check finds are only about something temporary."""
-        self.client = llm.MockClient(
+        `temporary` names the stories the check finds are only about something temporary.
+        `books` are the book jobs it writes from; every book when None."""
+        self.client = self._client(groups, again, told, checks, temporary, looked or {})
+        job = self.store.create(
+            city=CITY, source={"kind": "facts", "jobs": books or self.book_jobs}
+        )
+        self.job_id = job.id
+        run.run_job(job.id, self.store, self.client, data_root=self.data)
+        return job
+
+    def add_book(
+        self, book: str, *, groups: list[dict], told: list[str], checks: list[tuple],
+    ) -> jobs.IngestJob:
+        """Add one of the two books to the city's stories, the way `--add-book` does."""
+        added = self.book_jobs[["book-a", "book-b"].index(book)]
+        self.client = self._client(groups, [], told, checks, (), {})
+        earlier = ingest_job.earlier_books(self.data / CITY)
+        job = self.store.create(city=CITY, source={
+            "kind": "add_book", "jobs": [*earlier, added], "adds": added,
+        })
+        self.job_id = job.id
+        run.run_job(job.id, self.store, self.client, data_root=self.data)
+        return job
+
+    def _client(self, groups, again, told, checks, temporary, looked) -> llm.MockClient:
+        return llm.MockClient(
             lambda _k, _p: None,
             answers={
                 "merge_judge": [
@@ -128,7 +156,7 @@ class City:
                 ],
                 "author": [llm.MockAnswer(json.dumps({"narration": t}), AUTHOR) for t in told],
             },
-            batch_answers=self.today_answers(looked or {}) | {
+            batch_answers=self.today_answers(looked) | {
                 judge_narration.check_custom_id(
                     key, self._draft(text, facts), attempt
                 ): llm.MockAnswer(json.dumps(
@@ -136,18 +164,19 @@ class City:
                 for key, text, facts, attempt, flags in checks
             },
         )
-        job = self.store.create(city=CITY, source={"kind": "facts", "jobs": self.book_jobs})
-        self.job_id = job.id
-        run.run_job(job.id, self.store, self.client, data_root=self.data)
-        return job
 
     def today_answers(self, looked: dict[str, dict[str, dict]]) -> dict[str, llm.MockAnswer]:
-        """The look-up's answer for each story, over the facts no person has looked up."""
-        known = lookups.load(self.data / CITY)
+        """The look-up's answer for each story, over the facts nobody has settled: no person
+        and no earlier run of the engine."""
+        known = lookups.load(self.data / CITY, date.today()) | lookups.load_remembered(
+            self.data / CITY, date.today()
+        )
         answers = {}
         for key, book in ((A_KEY, "book-a"), (B_KEY, "book-b")):
             asked = [c for c in self.claims[book] if c.draft.text not in known]
-            answers[still_true.custom_id(question(key, asked), 1)] = look_up_answer(
+            settled = tuple(known[c.draft.text].tell for c in self.claims[book]
+                            if c.draft.text in known and known[c.draft.text].tell is not None)
+            answers[still_true.custom_id(question(key, asked, settled), 1)] = look_up_answer(
                 asked, looked.get(key, {})
             )
         return answers
@@ -166,9 +195,12 @@ class City:
         return city_files.load(self.data / CITY).engine_records
 
 
-def question(key: str, claims: list[JudgedClaim]) -> still_true.Question:
-    """The look-up question a story's facts make; its id depends on the key and the facts."""
-    return still_true.Question(key, PLACE, "", tuple((c, "") for c in claims))
+def question(
+    key: str, claims: list[JudgedClaim], settled: tuple[str, ...] = ()
+) -> still_true.Question:
+    """The look-up question a story's facts make; its id depends on the key, the facts and
+    what is already settled in the story."""
+    return still_true.Question(key, PLACE, "", tuple((c, "") for c in claims), settled)
 
 
 def look_up_answer(claims: list[JudgedClaim], looked: dict[str, dict]) -> llm.MockAnswer:
@@ -682,7 +714,8 @@ def test_a_story_left_out_before_a_stop_is_not_written_again(tmp_path):
 def look_up(city: City, *rows: dict) -> None:
     (city.data / CITY).mkdir(parents=True, exist_ok=True)
     (city.data / CITY / lookups.LOOKUPS_FILE).write_text(json.dumps([
-        {"source": ["https://example.org/harbour"], "checked_on": "2026-12-13", **row}
+        {"source": ["https://example.org/harbour"], "checked_on": date.today().isoformat(),
+         **row}
         for row in rows
     ]), encoding="utf-8")
 
@@ -701,7 +734,8 @@ def test_a_looked_up_correction_is_told_instead_of_the_books_mistake(tmp_path):
     claim = next(r for r in city.records() if r["story_slug"] == "the-heiress")["claims"][0]
     assert claim["text"] == right
     assert claim["resolution"] == {
-        "by": "decided", "decided_by": "https://example.org/harbour", "decided_at": "2026-12-13"
+        "by": "decided", "decided_by": "https://example.org/harbour",
+        "decided_at": date.today().isoformat(),
     }
     # Looked up already, so nobody is asked to look it up.
     assert city.store.items(CITY) == []
@@ -717,6 +751,135 @@ def test_a_persons_look_up_outranks_the_engines_both_ways(tmp_path):
     assert [c["text"] for c in heiress["claims"]] == A_LEFT
 
 
+def test_a_fact_looked_up_once_is_not_looked_up_again(tmp_path):
+    city = first_run(tmp_path)
+    remembered = lookups.load_remembered(city.data / CITY, date.today())
+    assert set(remembered) == set(A_FACTS + B_FACTS)
+    job = city.run(groups=[OPENING], told=[A_ALONE, B_FULL], checks=PASSING)
+    assert job.status == "committed", job.error
+    assert "TODAY" not in [phase for _role, phase in city.client.calls]
+    assert city.phases()["TODAY"]["found"] == {A_KEY: {}, B_KEY: {}}
+
+
+def test_a_look_up_older_than_the_keeping_time_is_asked_again(tmp_path):
+    city = first_run(tmp_path)
+    path = city.data / CITY / lookups.REMEMBERED_FILE
+    old = [{**row, "checked_on": "2000-01-01"} for row in json.loads(path.read_text())]
+    path.write_text(json.dumps(old), encoding="utf-8")
+    assert lookups.load_remembered(city.data / CITY, date.today()) == {}
+    city.run(groups=[OPENING], told=[A_ALONE, B_FULL], checks=PASSING)
+    assert [phase for _role, phase in city.client.calls].count("TODAY") == 2
+
+
+def test_a_persons_look_up_outranks_what_the_engine_remembers(tmp_path):
+    city = first_run(tmp_path)
+    # The engine remembers the opening as settled fact; a person says leave it out.
+    look_up(city, {"fact": A_FACTS[0], "label": "left_out"},
+            {"fact": A_FACTS[1], "label": "fact", "tell": A_FACTS[1]})
+    job = city.run(groups=[], told=[A_ALONE, B_FULL], checks=PASSING)
+    assert job.status == "committed", job.error
+    heiress = next(r for r in city.records() if r["story_slug"] == "the-heiress")
+    assert [c["text"] for c in heiress["claims"]] == A_LEFT
+
+
+def test_a_persons_look_up_over_a_year_old_is_asked_again_and_the_answer_replaces_it(tmp_path):
+    city = City(tmp_path)
+    look_up(city, {"fact": A_FACTS[1], "label": "left_out", "checked_on": "2000-01-01"})
+    assert lookups.load(city.data / CITY, date.today()) == {}
+    job = city.run(groups=[OPENING], told=[A_ALONE, B_FULL], checks=PASSING)
+    assert job.status == "committed", job.error
+    heiress = next(r for r in city.records() if r["story_slug"] == "the-heiress")
+    assert A_FACTS[1] in [c["text"] for c in heiress["claims"]]
+
+
+def test_a_story_whose_facts_did_not_change_keeps_its_narration(tmp_path):
+    city = first_run(tmp_path)
+    before = json.loads((city.data / CITY / "beats.json").read_text())
+    job = city.run(groups=[OPENING], told=[], checks=[])
+    assert job.status == "committed", job.error
+    phases = [phase for _role, phase in city.client.calls]
+    assert "P4" not in phases and "P5" not in phases
+    assert json.loads((city.data / CITY / "beats.json").read_text()) == before
+    reused = [e.data["story_slug"] for e in job.events if e.message == "story_reused"]
+    assert sorted(reused) == ["the-heiress", "the-ship-models"]
+
+
+def test_only_the_story_whose_facts_changed_is_written_again(tmp_path):
+    city = first_run(tmp_path)
+    right = "A shipping heir, not an heiress, paid for the building."
+    look_up(city, {"fact": A_FACTS[1], "label": "fact", "tell": right})
+    told = "An heir to a shipping fortune paid. The tower had a harbour light once."
+    job = city.run(groups=[OPENING], told=[told],
+                   checks=[(A_KEY, told, [right, A_FACTS[2]], 1, [])])
+    assert job.status == "committed", job.error
+    assert [phase for _role, phase in city.client.calls].count("P4") == 1
+    texts = {r["story_slug"]: r["narration"]["text"] for r in city.records()}
+    assert texts == {"the-heiress": told, "the-ship-models": B_FULL}
+
+
+def test_a_repair_writes_its_story_again_even_when_nothing_changed(tmp_path):
+    city = first_run(tmp_path)
+    again = "A shipping heiress settled the bill. A light for the harbour sat in the tower."
+    job, client = repair_run(city, city.job_id, [A_KEY], told=[again],
+                             checks=[(A_KEY, again, A_LEFT, 1, [])])
+    assert job.status == "committed", job.error
+    assert [phase for _role, phase in client.calls] == ["TODAY", "P4", "P5"]
+
+
+def test_a_book_added_at_a_new_place_leaves_every_other_story_as_it_is(tmp_path):
+    city = City(tmp_path, places={"book-b": "Ferry Slip"})
+    first = city.run(books=city.book_jobs[:1], groups=[], told=[A_TEXT],
+                     checks=[(A_KEY, A_TEXT, A_FACTS, 1, [])])
+    assert first.status == "committed", first.error
+    before = json.loads((city.data / CITY / "beats.json").read_text())
+    job = city.add_book("book-b", groups=[], told=[B_TEXT],
+                        checks=[(B_KEY, B_TEXT, B_FACTS, 1, [])])
+    assert job.status == "committed", job.error
+    rows = json.loads((city.data / CITY / "beats.json").read_text())
+    assert [r for r in rows if r["script_body"] == A_TEXT] == before
+    assert {r["script_body"] for r in rows} == {A_TEXT, B_TEXT}
+    # Only book B's facts are looked up and only its story is written.
+    assert [phase for _role, phase in city.client.calls] == ["TODAY", "MATCH", "P4", "P5"]
+
+
+def test_a_book_added_at_a_place_with_stories_is_matched_with_them_once(tmp_path):
+    city = City(tmp_path)
+    first = city.run(books=city.book_jobs[:1], groups=[], told=[A_TEXT],
+                     checks=[(A_KEY, A_TEXT, A_FACTS, 1, [])])
+    assert first.status == "committed", first.error
+    job = city.add_book("book-b", groups=[OPENING], told=[A_ALONE, B_FULL], checks=PASSING)
+    assert job.status == "committed", job.error
+    told = [c["text"] for r in city.records() for c in r["claims"]]
+    assert told.count(B_FACTS[0]) == 1 and A_FACTS[0] not in told
+    # Book A's facts were looked up in the first run and are not asked again.
+    assert city.phases()["TODAY"]["found"][A_KEY] == {}
+    log = json.loads((city.data / CITY / "book-log.json").read_text())
+    assert [b["book_slug"] for b in log["books_processed"]] == ["book-a", "book-b"]
+
+
+def test_adding_a_book_to_a_city_with_no_stories_is_refused(tmp_path):
+    city = City(tmp_path)
+    assert ingest_job.earlier_books(city.data / CITY) == []
+    job = city.store.create(city=CITY, source={
+        "kind": "add_book", "jobs": [city.book_jobs[1]], "adds": city.book_jobs[1]})
+    run.run_job(job.id, city.store, llm.MockClient(lambda _k, _p: None), data_root=city.data)
+    assert job.status == "error" and "first book" in job.error
+
+
+def test_a_book_added_where_a_story_was_edited_by_hand_stops_before_spending(tmp_path):
+    city = City(tmp_path)
+    first = city.run(books=city.book_jobs[:1], groups=[], told=[A_TEXT],
+                     checks=[(A_KEY, A_TEXT, A_FACTS, 1, [])])
+    assert first.status == "committed", first.error
+    path = city.data / CITY / "beats.json"
+    rows = json.loads(path.read_text())
+    rows[0]["script_body"] = "Edited by hand."
+    path.write_text(json.dumps(rows))
+    job = city.add_book("book-b", groups=[], told=[], checks=[])
+    assert job.status == "error" and "changed by hand" in job.error
+    assert city.client.calls == []
+
+
 @pytest.mark.parametrize("row", [
     {"fact": "x", "label": "left_out", "tell": "y"},
     {"fact": "x", "label": "fact", "tell": "y", "source": []},
@@ -730,7 +893,7 @@ def test_a_look_up_without_a_source_a_telling_or_with_a_stray_one_is_refused(tmp
     city = City(tmp_path)
     look_up(city, row)
     with pytest.raises(ValueError):
-        lookups.load(city.data / CITY)
+        lookups.load(city.data / CITY, date.today())
 
 
 def test_a_settled_book_fact_or_one_left_out_needs_no_web_page():

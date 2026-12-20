@@ -37,6 +37,7 @@ narration is per beat, not per chunk.
 
 from __future__ import annotations
 
+import hashlib
 import re
 from collections.abc import Callable, Mapping, Sequence
 from typing import Any, NoReturn, TypeVar
@@ -161,6 +162,13 @@ def told_line(claim: JudgedClaim) -> str:
 
 def told_lines(claims: Sequence[JudgedClaim]) -> list[str]:
     return [told_line(claim) for claim in claims]
+
+
+def written_from(claims: Sequence[JudgedClaim]) -> str:
+    """A fingerprint of everything the writer reads of a story's facts: each fact as
+    `told_line` gives it, marks included. Two stories with one fingerprint are written from
+    the same lines."""
+    return hashlib.sha256("\n".join(told_lines(claims)).encode("utf-8")).hexdigest()
 
 
 def claim_spans(claims: Sequence[JudgedClaim]) -> list[str]:

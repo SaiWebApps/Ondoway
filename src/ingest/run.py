@@ -8,9 +8,12 @@ A job reads one of two things (`IngestSource.kind`):
   facts saved on the job, status `facts_ready`, and writes nothing to the city's files.
 - `facts` (`write.CityStage`): the facts of every named book job, matched at each place
   across all the books, then each story written and checked once and committed.
+- `repair` (`repair.RepairStage`): some stories of a finished stories job, written again.
+- `add_book` (`add_book.AddBookStage`): one more book's facts added to a city's stories;
+  only the places it touches are rebuilt.
 
-The city's job can run again over the same saved facts, and adding a book means one more
-book job and a new city job over all of them.
+The city's job can run again over the same saved facts. Facts an earlier run looked up are
+not asked again, and a story whose facts did not change keeps its narration.
 
 Each phase's output is saved to the job before the next starts, so a job that dies
 resumes at its last completed phase. The cost estimate is the job's first event; the live
@@ -26,6 +29,7 @@ from pathlib import Path
 from typing import Any
 
 from src.ingest import judge_claims, llm, narrate, pricing
+from src.ingest.add_book import AddBookStage
 from src.ingest.decompose import ClaimDraft, UnitHeld, decompose
 from src.ingest.group import Story, group
 from src.ingest.jobs import IngestJob, IngestJobStore
@@ -39,7 +43,9 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_DATA_ROOT = REPO_ROOT / "data"
 
 #: The phase each kind of job can be asked to stop after, its output kept for a resume.
-STOP_AFTER: dict[str, str] = {"book": "P2", "facts": "TODAY", "repair": "TODAY"}
+STOP_AFTER: dict[str, str] = {
+    "book": "P2", "facts": "TODAY", "repair": "TODAY", "add_book": "TODAY",
+}
 
 #: Manifest fields P0 requires; as_of and rights basis come from the job.
 MANIFEST_FIELDS: tuple[str, ...] = ("chunks", "publisher")
@@ -329,7 +335,9 @@ def run_job(
     root = Path(data_root) if data_root is not None else data_root_from_env()
     store.set_status(job_id, "running")
     try:
-        stage = {"facts": CityStage, "repair": RepairStage}.get(job.source.kind, BookStage)
+        stage = {
+            "facts": CityStage, "repair": RepairStage, "add_book": AddBookStage,
+        }.get(job.source.kind, BookStage)
         status = stage(job, store, client, root).run(stop_after)
     except Exception as exc:  # any failure MUST end the job cleanly
         store.append_event(job_id, "error", str(exc))

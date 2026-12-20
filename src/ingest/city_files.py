@@ -10,8 +10,9 @@ only the book engine reads.
 
 Ownership: a `beats.json` row belongs to the book engine while `claims.json`
 names it and the whole row is exactly as the engine wrote it. Any change to
-the row — its text, its key points, a fact-check stamp — hands it back: it
-becomes an ordinary story the engine never rewrites. A
+the row — its text, its key points, a fact-check stamp — makes it an edited
+story (`edited_rows`): the engine never rewrites it, and a run that would
+rebuild its place stops and names it, since its facts would be told twice. A
 held story gets no row at all: it lives in `claims.json` only, so no tour
 plays it.
 """
@@ -34,6 +35,9 @@ from src.ingest import model
 BEATS_FILE = "beats.json"
 LOG_FILE = "book-log.json"
 FACTS_FILE = "claims.json"
+
+#: What each engine story was written from (`narrate.written_from`), by its record's id.
+WRITTEN_FILE = "engine-written.json"
 
 #: Written into every engine row's `_meta.prompt_version`, so a reader can tell
 #: an engine story from a hand-extracted one.
@@ -247,3 +251,27 @@ def commit(
         log_path=city_dir / LOG_FILE,
     )
     _write_atomically(city_dir / FACTS_FILE, facts)
+
+
+def edited_rows(city_dir: Path) -> list[dict[str, Any]]:
+    """The `beats.json` rows the engine wrote that someone has changed since: the fact list
+    still names them, but their fingerprint no longer matches."""
+    rows = {row.get("beat_id"): row for row in _read_list(Path(city_dir) / BEATS_FILE)}
+    return [
+        rows[entry["row_id"]] for entry in _read_list(Path(city_dir) / FACTS_FILE)
+        if entry.get("row_id") in rows
+        and row_hash(rows[entry["row_id"]]) != entry.get("row_hash")
+    ]
+
+
+def load_written(city_dir: Path) -> dict[str, str]:
+    """What each engine story on disk was written from, by its record's id; {} when none
+    is known."""
+    path = Path(city_dir) / WRITTEN_FILE
+    return json.loads(path.read_text(encoding="utf-8")) if path.is_file() else {}
+
+
+def save_written(city_dir: Path, fingerprints: dict[str, str]) -> None:
+    """Record what each engine story was written from. Written after the stories themselves:
+    were it lost, the next run writes those stories again, never keeps a wrong one."""
+    _write_atomically(Path(city_dir) / WRITTEN_FILE, fingerprints)

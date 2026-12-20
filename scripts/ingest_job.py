@@ -1,6 +1,8 @@
 """One headless ingest job: `make ingest-job` (a book's facts), `make ingest-stories` (a
-city's stories from the facts of finished book jobs) or `make ingest-repair` (some stories of
-a finished stories job, written again).
+city's stories from the facts of finished book jobs), `make ingest-add-book` (one more
+book added to a city's stories), `make ingest-refresh` (every fact whose look-up is over a
+year old asked again) or `make ingest-repair` (some stories of a finished stories job,
+written again).
 
 All print the estimate and stop unless `--yes`. A job writes into a gitignored
 `data-ingest/` root beside `data/` by default, so a trial never touches the city's real
@@ -11,6 +13,8 @@ story file; the live client takes its key from the environment `make` fetches.
         ARGS="--chunk chunk-07-upper-east-side --as-of 2023"        # estimate, STOP
     ... ARGS="--chunk chunk-07-upper-east-side --as-of 2023 --yes"  # spend
     make ingest-stories CITY=new_york JOBS="<job id> <job id>" [ARGS=--yes]
+    make ingest-add-book CITY=new_york BOOK=<book job id> [ARGS=--yes]
+    make ingest-refresh CITY=new_york [ARGS=--yes]
     make ingest-repair CITY=new_york JOB=<stories job id> STORIES=<file> [ARGS=--yes]
 
 A book's job ends with its checked facts. The stories job matches the facts of every
@@ -41,7 +45,18 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
-from src.ingest import city_files, jobs, llm, lookups, pricing, repair, run, stage, write
+from src.ingest import (
+    add_book,
+    city_files,
+    jobs,
+    llm,
+    lookups,
+    pricing,
+    repair,
+    run,
+    stage,
+    write,
+)
 
 
 def ensure_root(data_root: Path, repo_data: Path, city: str) -> dict[str, Path]:
@@ -128,7 +143,7 @@ def _print_estimate(estimate: llm.CostEstimate, plan: tuple[pricing.PlanRow, ...
 
 
 #: The kinds of job that write a city's stories.
-CITY_JOBS: tuple[str, ...] = ("facts", "repair")
+CITY_JOBS: tuple[str, ...] = ("facts", "repair", "add_book")
 
 
 class SpendCeilingReached(Exception):  # noqa: N818 — named for what it reports
@@ -502,6 +517,7 @@ def _stories_summary(snap: jobs.IngestJob, events: list[tuple[str, dict]]) -> li
     failed = [d for m, d in events if m == "match_failed"]
     refused = [d for m, d in events if m == "sentence_refused"]
     rows = story_fate_rows(snap)
+    reused = [d for m, d in events if m == "story_reused"]
     count = Counter(row["fate"] for row in rows)
     lost = [row for row in rows if row["fate"] == "left_out"]
     return [
@@ -512,6 +528,7 @@ def _stories_summary(snap: jobs.IngestJob, events: list[tuple[str, dict]]) -> li
         *(f"  [{d['story_slug']}] {d['sentence']!r}: {d['reason']}" for d in refused),
         f"stories: produced={len(rows)} "
         + " ".join(f"{fate}={n}" for fate, n in sorted(count.items())),
+        f"stories kept as they were (facts unchanged): {len(reused)}",
         *(f"  left out [{r['rule']}] {r['story_slug']}: {r['reason']}" for r in lost),
     ]
 
@@ -556,6 +573,8 @@ def _resume_refusal(store: _PrintingStore, args, city_dir: Path) -> str | None:
         return f"--chunk-dir {args.chunk_dir} conflicts with the job's {source.get('chunk_dir')}"
     if args.chunk is not None and args.chunk != source.get("chunks"):
         return f"--chunk {args.chunk} conflicts with the job's {source.get('chunks')}"
+    if args.add_book is not None and args.add_book != source.get("adds"):
+        return f"--add-book {args.add_book} conflicts with the job's {source.get('adds')}"
     if args.repair is not None and [args.repair] != source.get("jobs"):
         return f"--repair {args.repair} conflicts with the job's {source.get('jobs')}"
     if args.stories is not None and _story_keys(args.stories) != source.get("stories"):
@@ -567,6 +586,19 @@ def _resume_refusal(store: _PrintingStore, args, city_dir: Path) -> str | None:
     if city_job and _city_sha256(city_dir) != meta["city_files_sha256"]:
         return "the city's story file or fact list changed since the job started"
     return None
+
+
+def earlier_books(city_dir: Path) -> list[str]:
+    """The book jobs whose stories the city already has, in the order they were added; []
+    when it has none."""
+    path = Path(city_dir) / city_files.LOG_FILE
+    if not path.is_file():
+        return []
+    log = json.loads(path.read_text(encoding="utf-8"))
+    return list(dict.fromkeys(
+        entry["facts_job_id"] for entry in log.get("books_processed", [])
+        if entry.get("facts_job_id")
+    ))
 
 
 def _story_keys(path: Path) -> list[str]:
@@ -609,6 +641,18 @@ def job_inputs(
         plan = pricing.REPAIR_PLAN
         return (hashes | looked_up, write.estimate(client, stories, plan), plan,
                 f"{len(stories)} stories of {before.id}, written again")
+    if job.source.kind == "add_book":
+        books = write.read_facts(job, store)
+        stories = add_book.touched_stories(job, books, stage.load_pois(store.log_dir.parent))
+        hashes = {
+            book.job.id: _sha256(json.dumps(book.job.phases["P3"], sort_keys=True))
+            for book in books
+        }
+        added = next(book for book in books if book.job.id == job.source.adds)
+        reads = (f"{Path(added.job.source.chunk_dir or '').name} added; "
+                 f"{len({told.story.place for told in stories})} places rebuilt")
+        # Facts an earlier run looked up are priced too, though not asked: it errs high.
+        return hashes | looked_up, write.estimate(client, stories), pricing.WRITE_PLAN, reads
     if job.source.kind == "facts":
         books = write.read_facts(job, store)
         stories = [told for book in books for told in book.stories]
@@ -637,6 +681,13 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--repair", default=None, metavar="JOB_ID",
                         help="write some stories of this finished stories job again; every "
                         "other story stays as it is")
+    parser.add_argument("--add-book", default=None, metavar="JOB_ID",
+                        help="add this finished book job to the city's stories; only the "
+                        "places it touches are rebuilt")
+    parser.add_argument("--refresh", action="store_true",
+                        help="write the city's stories again from every book it has: only facts "
+                        "whose look-up is over a year old are asked, and only stories whose "
+                        "telling changed are rewritten")
     parser.add_argument("--stories", type=Path, default=None,
                         help="with --repair: a JSON file listing the keys of those stories")
     parser.add_argument(
@@ -679,8 +730,11 @@ def main(argv: list[str] | None = None) -> int:
         print(summary(reader.get(args.summary_of), reader.log_path(args.summary_of)))
         return 0
     if args.resume is None:
-        if sum(x is not None for x in (args.chunk_dir, args.facts_from, args.repair)) != 1:
-            parser.error("a new job needs one of --chunk-dir, --facts-from and --repair")
+        chosen = (args.chunk_dir, args.facts_from, args.repair, args.add_book,
+                  args.refresh or None)
+        if sum(x is not None for x in chosen) != 1:
+            parser.error("a new job needs one of --chunk-dir, --facts-from, --repair, "
+                         "--add-book and --refresh")
         if (args.repair is None) != (args.stories is None):
             parser.error("--repair and --stories go together")
         if args.chunk_dir is not None and args.as_of is None:
@@ -705,6 +759,22 @@ def main(argv: list[str] | None = None) -> int:
         job = store.create(city=args.city, source={
             "kind": "repair", "jobs": [args.repair], "stories": _story_keys(args.stories),
         })
+    elif args.add_book is not None:
+        earlier = earlier_books(city_dir)
+        if args.add_book in earlier:
+            print(f"job refused: the city already has the stories of {args.add_book}")
+            return 2
+        job = store.create(city=args.city, source={
+            "kind": "add_book", "jobs": [*earlier, args.add_book], "adds": args.add_book,
+        })
+    elif args.refresh:
+        # A refresh is a stories run over every book the city has: what was looked up less
+        # than a year ago is not asked, and an unchanged story keeps its narration.
+        earlier = earlier_books(city_dir)
+        if not earlier:
+            print("job refused: the city has no stories from the engine yet")
+            return 2
+        job = store.create(city=args.city, source={"kind": "facts", "jobs": earlier})
     elif args.facts_from is not None:
         job = store.create(city=args.city, source={"kind": "facts", "jobs": args.facts_from})
     else:

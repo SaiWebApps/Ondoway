@@ -66,6 +66,7 @@ class RepairStage(CityStage):
     """TODAY, P4, P5 and P7 over the named stories; MATCH only carries their facts over."""
 
     plan = pricing.REPAIR_PLAN
+    reuses_earlier_work = False
 
     def read_books(self) -> list[BookFacts]:
         return books_of(self.job, self.store)

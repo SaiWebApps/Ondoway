@@ -76,14 +76,15 @@ def shown_hash(shown: dict[str, Any]) -> str:
 
 class IngestSource(BaseModel):
     """What a job reads: a chunked book (a chunk dir with its manifest), one website
-    page, the checked facts of finished book jobs, or some stories of one finished stories
-    job, to write again (`repair`). A book source may name `chunks`,
+    page, the checked facts of finished book jobs, some stories of one finished stories
+    job, to write again (`repair`), or one book added to a city's stories (`add_book`). A
+    book source may name `chunks`,
     a subset of the manifest's filenames (stems accepted); absent, every manifest chunk
     is read."""
 
     model_config = ConfigDict(extra="forbid")
 
-    kind: Literal["book", "url", "facts", "repair"]
+    kind: Literal["book", "url", "facts", "repair", "add_book"]
     chunk_dir: str | None = None
     chunks: list[str] | None = None
     url: str | None = None
@@ -92,6 +93,9 @@ class IngestSource(BaseModel):
     jobs: list[str] | None = None
     #: The stories a repair writes again, by key.
     stories: list[str] | None = None
+    #: For an add_book job: the book job being added; `jobs` lists every book of the city,
+    #: this one last.
+    adds: str | None = None
 
     @model_validator(mode="after")
     def _shape_matches_kind(self) -> IngestSource:
@@ -103,6 +107,10 @@ class IngestSource(BaseModel):
             raise ValueError("a facts source needs the book jobs to read")
         if self.kind == "repair" and (len(self.jobs or []) != 1 or not self.stories):
             raise ValueError("a repair needs one stories job and the stories to write again")
+        if self.kind == "add_book" and (
+            not self.jobs or self.adds is None or self.jobs[-1] != self.adds
+        ):
+            raise ValueError("an add_book job names the city's books, the added one last")
         return self
 
 

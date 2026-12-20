@@ -76,6 +76,8 @@ class Question:
     place: str
     title: str
     facts: tuple[tuple[JudgedClaim, str], ...]
+    #: The tellings already settled in this story, by a person or an earlier check.
+    settled: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -92,7 +94,9 @@ Found = dict[str, LookedUp]
 
 def custom_id(question: Question, attempt: int) -> str:
     """The Batch API custom_id of one story's facts on one attempt."""
-    told = "\n".join(claim.draft.text for claim, _words in question.facts)
+    told = "\n".join(
+        [*(claim.draft.text for claim, _words in question.facts), *question.settled]
+    )
     digest = hashlib.sha256(f"{question.key}:{told}".encode()).hexdigest()
     return f"t{digest[:24]}-j{attempt}"
 
@@ -105,7 +109,7 @@ def _prompt(question: Question, today: date) -> str:
     return prompts.render_look_up(question.place, question.title, f"{today.day} {today:%B %Y}", [
         (ref, model.as_of_year(claim.draft.source.as_of), claim.draft.text, words)
         for ref, (claim, words) in _handles(question).items()
-    ])
+    ], question.settled)
 
 
 def _read(text: str, question: Question, today: date) -> Found | None:
