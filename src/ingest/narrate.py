@@ -165,10 +165,13 @@ def told_lines(claims: Sequence[JudgedClaim]) -> list[str]:
 
 
 def written_from(claims: Sequence[JudgedClaim]) -> str:
-    """A fingerprint of everything the writer reads of a story's facts: each fact as
-    `told_line` gives it, marks included. Two stories with one fingerprint are written from
-    the same lines."""
-    return hashlib.sha256("\n".join(told_lines(claims)).encode("utf-8")).hexdigest()
+    """A fingerprint of everything a story's narration depends on: each fact as `told_line`
+    gives it, marks included, and the rules the writer and the story check follow. A story
+    with the same fingerprint would be written and checked the same way; a change to either
+    rule makes every story due to be written again."""
+    rules = prompts.NARRATE_PROMPT + prompts.CHECK_STORY_PROMPT
+    lines = "\n".join([*told_lines(claims), rules])
+    return hashlib.sha256(lines.encode("utf-8")).hexdigest()
 
 
 def claim_spans(claims: Sequence[JudgedClaim]) -> list[str]:

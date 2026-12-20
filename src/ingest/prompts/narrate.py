@@ -21,7 +21,7 @@ LABEL_MARKS: dict[str, str] = {
     "changed": "[changed: true once, different now]",
     "legend": "[legend: a tale that may not have happened]",
     "fiction": "[fiction: a story from a film or a book]",
-    "disputed": "[disputed: real sources disagree]",
+    "disputed": "[disputed: said here the way every source agrees with]",
 }
 
 #: Talk of sources that a listener cannot follow on one hearing. The look-up keeps it out
@@ -40,6 +40,14 @@ DISPUTED_TELLING = (
     "not disputed: tell it plainly"
 )
 
+#: How the writer keeps, and the story check judges, a disputed claim: the look-up has already
+#: said it the way every source agrees with (`DISPUTED_TELLING`), so it is told as it stands.
+DISPUTED_KEEP = (
+    "keep its range, its round figure or its two views exactly as the claim gives them; it "
+    "needs no hedge and no word about sources. Never narrow it to one end of a range, one "
+    "view, or a figure of your own"
+)
+
 _LABEL_RULE = (
     "- Some claims carry a mark saying how sure they are. Tell each one that way, and keep "
     "the words in it that say so:\n"
@@ -48,7 +56,7 @@ _LABEL_RULE = (
     "how\"), never as what happened.\n"
     f"  {LABEL_MARKS['fiction']}: tell it as the film's or the book's story, never as what "
     "happened here.\n"
-    f"  {LABEL_MARKS['disputed']}: tell it as {DISPUTED_TELLING}.\n"
+    f"  {LABEL_MARKS['disputed']}: {DISPUTED_KEEP}.\n"
 )
 
 _VOICE_RULES = (
@@ -254,8 +262,9 @@ _CHECK_RULES = (
     "a name, a physical detail or a judgment, or turns one thing into a stronger or a "
     'different thing ("few" becoming "none", "founded" becoming "opened", "a home in '
     '1850" becoming "built in 1850"). So is a claim marked '
-    f"{LABEL_MARKS['legend']}, {LABEL_MARKS['fiction']} or {LABEL_MARKS['disputed']} "
-    "told as plain fact, or with one view only.\n"
+    f"{LABEL_MARKS['legend']} or {LABEL_MARKS['fiction']} told as plain fact. A claim "
+    f"marked {LABEL_MARKS['disputed']} is right when the sentence does this: "
+    f"{DISPUTED_KEEP}. Flag it only when the sentence narrows it.\n"
     '- "temporary_as_current": it tells something temporary, dated, planned or under way '
     "as if it were finished or true now (work under way told as done, a temporary home or "
     'display told as the permanent one, "will open" told as "opens"). So is a claim marked '

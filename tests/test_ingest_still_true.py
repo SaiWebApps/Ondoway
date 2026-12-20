@@ -130,10 +130,16 @@ def test_a_disputed_fact_is_told_one_way_from_look_up_to_writer_to_checker():
     rule = prompts.DISPUTED_TELLING
     assert "never" in rule and "sources" in rule
     look_up = prompts.render_look_up("The Hall", "A Hall of Firsts", "15 December 2026", [])
+    assert rule in look_up and prompts.SOURCE_TALK in look_up
+    # The look-up has already said it the safe way; the writer keeps that, and the story
+    # check passes it and flags only a sentence that narrows it or talks of sources.
+    keep = prompts.DISPUTED_KEEP
     write = prompts.render_narrate("The Hall", "A Hall of Firsts", ["x"])
-    assert rule in look_up and rule in write
     check = prompts.render_check_story("The Hall", "A Hall of Firsts", [("x", ["y"])], "z")
-    assert prompts.SOURCE_TALK in look_up and prompts.SOURCE_TALK in check
+    assert keep in write and keep in check
+    assert prompts.SOURCE_TALK in check
+    assert "told as plain fact, or with one view only" not in check
+    assert "real sources disagree" not in prompts.LABEL_MARKS["disputed"]
 
 
 def test_a_look_up_is_priced_with_its_searches_and_the_pages_it_reads():

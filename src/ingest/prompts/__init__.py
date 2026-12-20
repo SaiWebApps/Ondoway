@@ -50,6 +50,7 @@ from src.ingest.prompts.match import (
 from src.ingest.prompts.narrate import (
     CHECK_STORY_PROMPT,
     CORRECTED_WORDS,
+    DISPUTED_KEEP,
     DISPUTED_TELLING,
     FLAG_KINDS,
     LABEL_MARKS,
@@ -77,6 +78,7 @@ __all__ = [
     "CHECK_STORY_PROMPT",
     "CORRECTED_WORDS",
     "DECOMPOSE_PROMPT",
+    "DISPUTED_KEEP",
     "DISPUTED_TELLING",
     "FLAG_KINDS",
     "GROUP_AMBIGUITY_CLASSES",

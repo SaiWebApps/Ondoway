@@ -817,6 +817,13 @@ def test_only_the_story_whose_facts_changed_is_written_again(tmp_path):
     assert texts == {"the-heiress": told, "the-ship-models": B_FULL}
 
 
+def test_a_story_written_under_other_rules_is_written_again(tmp_path, monkeypatch):
+    claims = City(tmp_path).claims["book-a"]
+    before = narrate.written_from(claims)
+    monkeypatch.setattr(prompts, "CHECK_STORY_PROMPT", prompts.CHECK_STORY_PROMPT + " ")
+    assert narrate.written_from(claims) != before
+
+
 def test_a_repair_writes_its_story_again_even_when_nothing_changed(tmp_path):
     city = first_run(tmp_path)
     again = "A shipping heiress settled the bill. A light for the harbour sat in the tower."
