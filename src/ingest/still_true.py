@@ -50,6 +50,10 @@ TODAY_PAGE_TOKENS: int = 8_200
 #: ... and how many times, across all the runs, a search's pages are read.
 TODAY_EXPECTED_PAGE_READS: int = 12
 
+#: The share of a look-up's input its later runs read back from the cache, as measured on a
+#: look-up with the cache on; the rest is written to the cache.
+TODAY_CACHED_SHARE: float = 0.7
+
 TODAY_PLAN: tuple[llm.PhaseCall, ...] = (
     llm.PhaseCall(
         phase="TODAY",
@@ -59,6 +63,7 @@ TODAY_PLAN: tuple[llm.PhaseCall, ...] = (
         + TODAY_EXPECTED_PAGE_READS * TODAY_PAGE_TOKENS,
         expected_output_tokens=TODAY_EXPECTED_OUTPUT_TOKENS,
         searches_per_unit=TODAY_EXPECTED_SEARCHES,
+        cached_share=TODAY_CACHED_SHARE,
     ),
 )
 

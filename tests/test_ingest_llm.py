@@ -1369,3 +1369,48 @@ def test_a_plan_prices_its_searches_beside_its_tokens():
     )
     assert plain.total_usd == 0
     assert searching.total_usd == pytest.approx(5 * llm.WEB_SEARCH_USD)
+
+
+def test_the_look_up_lets_search_trim_its_pages_and_reuses_its_earlier_steps():
+    # Search trims its pages by running code, which "direct calls only" would forbid; and
+    # each step of a look-up re-reads all earlier steps, so they come from the cache.
+    stub, record = _batch_sdk_stub([_searched("t1", '{"facts": []}', 1)])
+    _events, sink = _sink_and_events()
+    client = llm.AnthropicClient(sink, sdk=stub, submit_sdk=stub, poll_interval_s=0)
+    client.estimate([], [])
+    client.complete_batch("narration_judge", [("t1", "p")], None, phase="TODAY", max_tokens=64)
+    [request] = record.created[0]
+    assert "allowed_callers" not in request["params"]["tools"][0]
+    assert request["params"]["cache_control"] == {"type": "ephemeral"}
+    assert frozenset({"TODAY"}) == llm.CACHED_PHASES
+
+
+def test_a_phase_that_does_not_cache_sends_no_cache_setting():
+    stub, record = _batch_sdk_stub([_batch_succeeded("c1", text="{}")])
+    _events, sink = _sink_and_events()
+    client = llm.AnthropicClient(sink, sdk=stub, submit_sdk=stub, poll_interval_s=0)
+    client.estimate([], [])
+    client.complete_batch("claim_judge", [("c1", "p")], None, phase="P3", max_tokens=64)
+    [request] = record.created[0]
+    assert "cache_control" not in request["params"]
+
+
+def test_cached_input_is_priced_at_its_own_rates():
+    model = llm.ROLE_MODEL["narration_judge"]
+    price_in, _out = llm.PRICES_USD_PER_MTOK[model]
+    write, read = model_registry.cache_multipliers(model)
+    assert llm.input_usd(model, 1_000_000) == pytest.approx(price_in)
+    assert llm.input_usd(model, 0, written=1_000_000, read=1_000_000) == pytest.approx(
+        price_in * (write + read)
+    )
+    # A plan's cached share is read from the cache; the rest of a caching call is written.
+    assert llm.input_rate(model, 0.7) == pytest.approx(0.3 * write + 0.7 * read)
+    assert llm.input_rate(model, 0.0) == 1.0
+    _events, sink = _sink_and_events()
+    mock = llm.MockClient(sink, count_tokens_fn=lambda _m, _t: 0)
+    plain = mock.estimate(["u"], [llm.PhaseCall("TODAY", "narration_judge", 1, 1_000_000, 0)])
+    cached = mock.estimate(["u"], [llm.PhaseCall("TODAY", "narration_judge", 1, 1_000_000, 0,
+                                                 cached_share=0.7)])
+    assert cached.total_usd == pytest.approx(
+        plain.total_usd * (0.3 * write + 0.7 * read)
+    )

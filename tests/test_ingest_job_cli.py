@@ -836,3 +836,22 @@ def test_the_ceiling_counts_what_earlier_runs_of_the_job_spent(tmp_path):
     with pytest.raises(ingest_job.SpendCeilingReached, match=r"\$1.50 metered"):
         meter.complete("author", "p", {}, phase="P4", max_tokens=10)
     assert store.spent("another job") == 0.0
+
+
+def test_cached_input_is_metered_at_its_own_rates():
+    """A look-up re-reads its earlier steps from the cache; the meter prices those
+    tokens as the provider bills them, not at the full input price."""
+    inner = _PricedInner()
+    inner.roles = {"narration_judge": "claude-opus-5-5"}
+    cached = llm.Completion(
+        text="{}", model_id="claude-opus-5-5", stop_reason="end_turn",
+        usage=llm.Usage(1_000, 0, 20_000, 300_000, True, "b", None),
+    )
+    inner.complete_batch = lambda role, prompts, schema, *, phase, max_tokens: {
+        cid: cached for cid, _p in prompts
+    }
+    meter = ingest_job._CountingClient(inner)
+    meter.complete_batch("narration_judge", [("a", "p")], None, phase="TODAY", max_tokens=10)
+    expected = llm.input_usd("claude-opus-5-5", 1_000, written=20_000, read=300_000)
+    assert meter.usd == pytest.approx(expected * llm.BATCH_DISCOUNT)
+    assert meter.tokens["input"] == 321_000

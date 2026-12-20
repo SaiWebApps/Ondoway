@@ -167,17 +167,39 @@ WEB_SEARCH_USD: float = model_registry.price_per_web_search(ROLE_MODEL["narratio
 #: The most web searches one look-up request may run: one story's facts.
 WEB_SEARCHES_PER_REQUEST: int = 10
 
-#: The tools a phase's requests carry. Only the look-up (TODAY) may search the web, and it
-#: calls web search directly, so `max_uses` caps it. Web search always cites its sources,
+#: The tools a phase's requests carry. Only the look-up (TODAY) may search the web, at most
+#: `max_uses` times. Web search trims the pages it finds by running code before the checker
+#: reads them, so the tool must not be limited to direct calls. It always cites its sources,
 #: which the provider refuses beside a JSON answer schema, so its answers are read as text.
 PHASE_TOOLS: MappingProxyType[str, dict] = MappingProxyType({
     "TODAY": {
         "type": "web_search_20260318",
         "name": "web_search",
         "max_uses": WEB_SEARCHES_PER_REQUEST,
-        "allowed_callers": ["direct"],
     },
 })
+
+#: Phases whose requests reuse their own earlier steps from the provider's cache: a look-up
+#: re-reads everything it has found after each search.
+CACHED_PHASES: frozenset[str] = frozenset({"TODAY"})
+
+
+def input_usd(model_id: str, fresh: int, *, written: int = 0, read: int = 0) -> float:
+    """What a model's input costs: `fresh` tokens at the input price, and tokens `written`
+    to or `read` from the cache at the provider's cache rates. Before any Batch discount."""
+    price_in, _price_out = PRICES_USD_PER_MTOK[model_id]
+    write_rate, read_rate = model_registry.cache_multipliers(model_id)
+    return (fresh + written * write_rate + read * read_rate) * price_in / 1_000_000
+
+
+def input_rate(model_id: str, cached_share: float) -> float:
+    """How a planned call's input price scales when `cached_share` of its input is read from
+    the cache: a call that caches writes the rest to the cache; one that does not pays the
+    full input price."""
+    if not cached_share:
+        return 1.0
+    write_rate, read_rate = model_registry.cache_multipliers(model_id)
+    return (1 - cached_share) * write_rate + cached_share * read_rate
 
 
 def same_model(a: str, b: str) -> bool:
@@ -264,6 +286,8 @@ class PhaseCall:
     expected_output_tokens: int
     #: Web searches each call is expected to run.
     searches_per_unit: float = 0.0
+    #: The share of each call's input read from the cache, for a phase in CACHED_PHASES.
+    cached_share: float = 0.0
 
 
 @dataclass(frozen=True)
@@ -535,7 +559,10 @@ def _price_plan(
             row_input = call.calls_per_unit * per_unit_total
             row_output = row_calls * call.expected_output_tokens
             price_in, price_out = prices[model_id]
-            usd = (row_input / 1_000_000) * price_in + (row_output / 1_000_000) * price_out
+            usd = (
+                row_input / 1_000_000 * price_in * input_rate(model_id, call.cached_share)
+                + row_output / 1_000_000 * price_out
+            )
             batch = call.phase in BATCH_PHASES
             if batch:
                 usd *= BATCH_DISCOUNT
@@ -931,11 +958,12 @@ class AnthropicClient:
     ) -> dict[str, object]:
         """The EXACT pinned request body (decisions.sdk_shapes): {model,
         max_tokens, messages: [{role: 'user', content: prompt}]} plus
-        output_config iff `schema` is not None, and the phase's tools
-        (`PHASE_TOOLS`) iff it has any — no thinking, no system, no prefill, no
-        output_format. Shared by the sync path (the kwargs of
-        sdk.messages.create) and the batch path (each unit's `params`) so
-        one transport's shape can never drift from the other's."""
+        output_config iff `schema` is not None, the phase's tools
+        (`PHASE_TOOLS`) iff it has any, and the cache setting iff the phase is in
+        `CACHED_PHASES` — no thinking, no system, no prefill, no output_format.
+        Shared by the sync path (the kwargs of sdk.messages.create) and the
+        batch path (each unit's `params`) so one transport's shape can never
+        drift from the other's."""
         kwargs: dict[str, object] = {
             "model": self.roles[role],
             "max_tokens": max_tokens,
@@ -945,6 +973,8 @@ class AnthropicClient:
             kwargs["output_config"] = {"format": {"type": "json_schema", "schema": schema}}
         if phase in PHASE_TOOLS:
             kwargs["tools"] = [PHASE_TOOLS[phase]]
+        if phase in CACHED_PHASES:
+            kwargs["cache_control"] = {"type": "ephemeral"}
         return kwargs
 
     def complete(

@@ -127,7 +127,8 @@ def _cost_row(
 ) -> llm.PhaseCost:
     price_in, price_out = llm.PRICES_USD_PER_MTOK[model_id]
     batch = row.call.phase in llm.BATCH_PHASES
-    usd = (read_tokens * price_in + output_tokens * price_out) / 1_000_000
+    priced_in = read_tokens * llm.input_rate(model_id, row.call.cached_share)
+    usd = (priced_in * price_in + output_tokens * price_out) / 1_000_000
     searched = calls * row.call.searches_per_unit * llm.WEB_SEARCH_USD
     return llm.PhaseCost(
         phase=row.call.phase, role=row.call.role, model_id=model_id, batch=batch, calls=calls,

@@ -466,6 +466,24 @@ roughly $2 instead of $6 for 20 stories. Not built yet. Building it means: remov
 for look-ups, teach the meter and the estimate the cached price, and re-measure on a few
 stories before any larger run.
 
+### Cost cut built (2026-12-17)
+
+Both cuts are now in the engine, for look-ups only:
+
+- The search tool may trim its pages (the "direct calls only" setting is gone). The cap of 10
+  searches per story stays.
+- Each look-up reuses its earlier steps from the cache.
+- The spending meter and the estimate price cached input at its own, lower rates. The rates
+  live in the shared settings file beside the other prices.
+
+The estimate for one look-up fell from $0.31 to $0.18. The probe on the Barneys story was
+billed about $0.10, so the estimate stays on the safe side. Tests cover each change: the request
+carries no "direct calls only" setting and asks for the cache; other phases do not; cached
+input is priced at its own rates in the meter and in the plan; the look-up plan prices most of
+its input as cached. All book-engine tests pass, and lint is clean.
+
+The stopped 20-story test has not been resumed yet. That needs the owner's own yes in this session.
+
 ## Still to check
 
 **Copied book text in the public repository.** The old corpus files `data/new_york/beats.json`,

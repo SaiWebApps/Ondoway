@@ -117,6 +117,8 @@ def test_a_look_up_is_priced_with_its_searches_and_the_pages_it_reads():
     [call] = still_true.TODAY_PLAN
     assert call.searches_per_unit >= 1
     assert call.overhead_tokens > len(prompts.LOOK_UP_PROMPT) // 4
+    # Its re-read steps come from the cache, so most of what it reads is priced as cached.
+    assert 0 < call.cached_share < 1
 
 
 def test_the_look_up_estimate_covers_what_real_look_ups_were_billed():

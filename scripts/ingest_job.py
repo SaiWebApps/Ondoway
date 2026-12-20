@@ -182,11 +182,15 @@ class _CountingClient:
             return
         # Priced by the ROLE's configured model (the estimate's key); the
         # response reports a dated id the price table does not carry.
-        price_in, price_out = llm.PRICES_USD_PER_MTOK[self._inner.roles[role]]
+        model_id = self._inner.roles[role]
+        _price_in, price_out = llm.PRICES_USD_PER_MTOK[model_id]
         in_tokens = (
             usage.input_tokens + usage.cache_creation_input_tokens + usage.cache_read_input_tokens
         )
-        usd = (in_tokens / 1_000_000) * price_in + (usage.output_tokens / 1_000_000) * price_out
+        usd = llm.input_usd(
+            model_id, usage.input_tokens, written=usage.cache_creation_input_tokens,
+            read=usage.cache_read_input_tokens,
+        ) + (usage.output_tokens / 1_000_000) * price_out
         if phase in llm.BATCH_PHASES:
             usd *= llm.BATCH_DISCOUNT
         searches = getattr(usage, "web_searches", 0)
