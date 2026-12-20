@@ -493,3 +493,33 @@ repository's history, is the owner's and Sai's call.
 
 **Gravity (from 1):** the rule now leans on gravity, so the gravity numbers must be right. Some look
 wrong: the Cooper Hewitt museum is 1, and 18 places with stories have none.
+
+### Result (2026-12-20): resumed, finished, passed
+
+The stopped job was resumed at the owner's yes after the cost cut. This run cost $0.76, so
+**$7.15 in total**. Of the 20 stories, 15 were written, 2 wait for a new place (the Dirt Road to
+Harlem, the Met Breuer) and 3 were left out because the look-up did not settle every fact. The
+story check refused 4 sentences: 2 told a changed fact as current, 1 was unsupported, 1 was hard
+to follow.
+
+Two fresh readers with web search compared the 17 written stories blind, new against current:
+
+| Pass mark | Result |
+|---|---|
+| Never lie: no new story seriously wrong | **Met.** 0 by both readers (current versions: 8 and 9) |
+| Every fact looked up | **Met.** All 87 facts settled by a look-up; none kept without a telling |
+| Better: new preferred in at least 14 of 20 | **Met.** 17 of 17 by both, plus 3 left out counted as correct; no new story scored 2 or lower |
+| At most 4 left out | **Met.** 3 |
+| Cost under $6 | **Missed.** $7.15, all but $0.76 spent before the cost cut |
+
+**Weak spots the readers found in the new versions, none serious:**
+- Spoken hedges such as "either $2.35 million or $2.5 million" or "seventeen or eighteen
+  departments" are hard to follow by ear. The look-up keeps both figures and the writer says both.
+- A few small slips: the Pierre's earlier restaurant on East instead of West 45th Street; the
+  natural history museum "across Central Park West"; an "East Road" on Park Avenue nobody could
+  confirm.
+- Stories about things that ended (an old exhibit, Japanese galleries in the past tense) are true
+  but tell a visitor little about what they can see now.
+
+Files: `ues-repair/check/lookupstep20-blind.json`, `-blind-key.json`, `-reader1.json`,
+`-reader2.json`, `-score.json`.

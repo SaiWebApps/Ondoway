@@ -24,6 +24,22 @@ LABEL_MARKS: dict[str, str] = {
     "disputed": "[disputed: real sources disagree]",
 }
 
+#: Talk of sources that a listener cannot follow on one hearing. The look-up keeps it out
+#: of the sentence it hands the writer, and the story check flags it as garbled.
+SOURCE_TALK = (
+    'talk of the sources ("one historian dates it to", "accounts put it at", "depending on '
+    'the source", "the museum has given both numbers")'
+)
+
+#: How a fact that real sources disagree on is told, from look-up to written story: it is
+#: heard once, so it is said the simplest way every source agrees with.
+DISPUTED_TELLING = (
+    "a range or a round figure that every source agrees with (\"begun in 1160 or 1163\", "
+    "\"a little over two million dollars\"), or both views in one plain sentence; never "
+    f"one of them alone, and never {SOURCE_TALK}. A figure the place itself gives today is "
+    "not disputed: tell it plainly"
+)
+
 _LABEL_RULE = (
     "- Some claims carry a mark saying how sure they are. Tell each one that way, and keep "
     "the words in it that say so:\n"
@@ -32,8 +48,7 @@ _LABEL_RULE = (
     "how\"), never as what happened.\n"
     f"  {LABEL_MARKS['fiction']}: tell it as the film's or the book's story, never as what "
     "happened here.\n"
-    f"  {LABEL_MARKS['disputed']}: give both views or the range the claim gives, never one "
-    "of them alone.\n"
+    f"  {LABEL_MARKS['disputed']}: tell it as {DISPUTED_TELLING}.\n"
 )
 
 _VOICE_RULES = (
@@ -250,7 +265,8 @@ _CHECK_RULES = (
     '- "unplaced": the place is a whole neighbourhood, street or avenue, and the sentence '
     'points at one building or corner ("here", "this house", "across the way") that the '
     "narration has not yet said where to find, though a claim says where it stands.\n"
-    '- "garbled": it reads badly, or makes no sense to someone hearing it once.\n'
+    '- "garbled": it reads badly, or makes no sense to someone hearing it once. So is '
+    f"{SOURCE_TALK}.\n"
     "Do not flag ordinary paraphrase, joining words, the place's own name, or a judgment "
     "the claims give. Do not flag a fact the narration leaves out.\n\n"
     "Then say whether the whole story is out of date, in \"only_temporary\": true when "

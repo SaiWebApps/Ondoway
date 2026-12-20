@@ -113,6 +113,18 @@ def test_the_labels_offered_are_the_labels_a_fact_can_carry():
     assert offered == (*typing.get_args(judge_claims.FactLabel), "left_out")
 
 
+def test_a_disputed_fact_is_told_one_way_from_look_up_to_writer_to_checker():
+    # One rule for telling a fact sources disagree on, heard once: a range or a figure every
+    # source agrees with, never talk of the sources, never one view alone.
+    rule = prompts.DISPUTED_TELLING
+    assert "never" in rule and "sources" in rule
+    look_up = prompts.render_look_up("The Hall", "A Hall of Firsts", "15 December 2026", [])
+    write = prompts.render_narrate("The Hall", "A Hall of Firsts", ["x"])
+    assert rule in look_up and rule in write
+    check = prompts.render_check_story("The Hall", "A Hall of Firsts", [("x", ["y"])], "z")
+    assert prompts.SOURCE_TALK in look_up and prompts.SOURCE_TALK in check
+
+
 def test_a_look_up_is_priced_with_its_searches_and_the_pages_it_reads():
     [call] = still_true.TODAY_PLAN
     assert call.searches_per_unit >= 1

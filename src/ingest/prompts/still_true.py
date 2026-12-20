@@ -16,6 +16,8 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 
+from src.ingest.prompts.narrate import DISPUTED_TELLING, SOURCE_TALK
+
 #: How a looked-up fact may be told; `left_out` when it may not be told at all.
 LOOK_UP_LABELS: tuple[str, ...] = (
     "fact", "changed", "legend", "fiction", "disputed", "left_out",
@@ -42,14 +44,15 @@ LOOK_UP_PROMPT = (
     '("the story goes", "he liked to tell how"), with what is known when sources say so.\n'
     '- "fiction": a film, novel or character set here or inspired by this place. Tell it as '
     "the work's story. That the work used this place must itself be sourced.\n"
-    '- "disputed": real sources disagree. Give both views or the range ("begun in 1160 or '
-    '1163"), never one of them alone.\n'
+    f'- "disputed": real sources disagree. Tell it as {DISPUTED_TELLING}.\n'
     '- "left_out": nothing confirms it; sources show it is wrong and no correction holds; it '
     "is opinion no source shares; or it is short-lived.\n\n"
     "The sentence to tell:\n"
     "- It is what the listener hears from this fact, and the only thing the writer of the "
     "story sees. Everything you found that matters goes into it: a corrected number or name, "
     "a later owner, a building's real address. Your reason is never read by the writer.\n"
+    "- The listener hears it once: no asides in brackets, and never "
+    f"{SOURCE_TALK}. Your sources go in sources, not in the sentence.\n"
     "- Put in only what your sources confirm. When one detail cannot be confirmed (a price, "
     'a count, "six stories"), take that detail out and keep the rest.\n'
     "- Settled fact whose every detail holds: copy the fact exactly as given.\n"
