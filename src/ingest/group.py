@@ -103,15 +103,13 @@ place-resolution step 14 built.
 
 from __future__ import annotations
 
-import json
-import re
 from collections.abc import Mapping, Sequence
 from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, field_validator
 
 from src.ingest import llm, model, prompts
-from src.ingest.decompose import ClaimDraft, UnitHeld
+from src.ingest.decompose import ClaimDraft, UnitHeld, extract_json_object
 from src.ingest.gates import (
     candidate_places,
     claim_floor,
@@ -161,7 +159,6 @@ _KID_FRIENDLY_RESPONSE_VALUES: tuple[str, ...] = ("yes", "no", "unknown")
 #: A loose "outermost JSON object" match used only to strip prose a model
 #: wrapped around its answer; the real validation is `_valid_story_item`
 #: and the key checks in `parse_stories`, not this regex.
-_JSON_OBJECT_RE = re.compile(r"\{.*\}", re.S)
 
 
 class Enrichment(BaseModel):
@@ -276,26 +273,6 @@ P2_PLAN: tuple[llm.PhaseCall, ...] = (
 )
 
 
-def _extract_json_object(text: str) -> Any | None:
-    """Parse `text` as JSON, tolerating prose wrapped around one object.
-
-    Tries the whole text first; if that fails, falls back to the
-    outermost `{...}` span. Returns None (never raises) when nothing
-    parses.
-    """
-    try:
-        return json.loads(text)
-    except (json.JSONDecodeError, ValueError):
-        pass
-    match = _JSON_OBJECT_RE.search(text)
-    if match is None:
-        return None
-    try:
-        return json.loads(match.group(0))
-    except (json.JSONDecodeError, ValueError):
-        return None
-
-
 def _valid_enrichment_item(item: Any) -> bool:
     """One `enrichment` object matches `prompts.P2_RESPONSE_SCHEMA`'s
     nested enrichment shape exactly."""
@@ -352,7 +329,7 @@ def parse_stories(text: str) -> list[dict] | None:
     bad item refuses the WHOLE answer, never a partial list of only the
     good stories.
     """
-    parsed = _extract_json_object(text)
+    parsed = extract_json_object(text)
     if not isinstance(parsed, dict):
         return None
     if set(parsed.keys()) != {"stories"}:

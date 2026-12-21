@@ -1,17 +1,12 @@
-"""The scripted Guggenheim job the slice-7 runner tests share.
+"""The scripted Guggenheim jobs the ingest runner and command tests share.
 
-One Lonely Planet unit (the real chunk-07 Upper East Side passage, copied
-into a per-test chunk dir with a manifest that names only it), one story
-at the Guggenheim, and the answers a CORRECT model would give at every
-phase — as `llm.MockAnswer`s keyed the way `llm.MockClient` draws them
-(`answers` per role in call order for the sync phases P2/P4/P6,
-`batch_answers` per custom_id for the batch phases P1/P3/P5). The mock
-never fabricates, so every answer the runner will draw is spelled here.
-
-Shared by tests/test_ingest_run.py, tests/test_ingest_routes.py and the
-workbench proof in tests/test_workbench_ui.py (the last two through
-`write_script`, the JSON form `src.ingest.run.client_from_env` loads).
-A test helper, never product code.
+One Lonely Planet unit (the real chunk-07 Upper East Side passage, copied into a per-test
+chunk dir with a manifest that names only it), one story at the Guggenheim, and the
+answers a correct model would give, as `llm.MockAnswer`s keyed the way `llm.MockClient`
+draws them. `script` answers a book's job and the stories job over it: one place with one
+story still has its facts compared, since a book can repeat itself. The mock never
+fabricates, so every answer the runner will draw is spelled here. A test helper, never
+product code.
 """
 
 from __future__ import annotations
@@ -19,9 +14,18 @@ from __future__ import annotations
 import json
 import shutil
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
-from src.ingest import city_files, gates, judge_claims, judge_narration, llm, model, narrate
+from src.ingest import (
+    city_files,
+    judge_claims,
+    judge_narration,
+    llm,
+    model,
+    narrate,
+    still_true,
+)
 from src.ingest import unit as unit_mod
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -86,7 +90,6 @@ TICKET: dict = {
     "kind": "event",
     "span": "When the Guggenheim opened its doors in October 1959, the ticket price was 50¢",
 }
-TICKET_SENTENCE = "A ticket cost fifty cents when the doors opened in October 1959."
 
 #: Three sentences, one per claim, no SEVEN-word run with any span (written under
 #: the six-word rule, before the proper-name exemption existed), no leak, no
@@ -97,40 +100,6 @@ NARRATION = (
     "In 1939 Hilla Rebay ran a temporary museum for him on 54th Street, named for "
     "non-objective painting. "
     "The building was finished in 1959, by which time both Wright and Guggenheim had died."
-)
-
-# ── Two beats the corpus already holds at the place (a prior job's) ─────────
-ADDRESS: dict = {
-    "text": (
-        "The Solomon R. Guggenheim Museum stands at 1071 Fifth Avenue on the "
-        "corner of East 89th Street."
-    ),
-    "kind": "state",
-    "span": "1071 Fifth Ave, at E 89th St",
-}
-HOURS_2023: dict = {
-    "text": "Pay-what-you-wish admission at the Guggenheim runs from 5pm to 8pm on Saturdays.",
-    "kind": "state",
-    "span": "pay-what-you-wish 5-8pm Sat",
-}
-ORIGINS_ID = f"{CITY}/{model.slug(PLACE)}/how-the-museum-came-to-be"
-VISITING_ID = f"{CITY}/{model.slug(PLACE)}/visiting-the-guggenheim"
-ORIGINS_NARRATION = (
-    "Solomon Guggenheim started buying abstract art late in life on the advice "
-    "of Hilla Rebay. The building was finished in 1959, by which time both "
-    "Wright and Guggenheim had died."
-)
-VISITING_NARRATION = (
-    "The museum stands at 1071 Fifth Avenue, on the corner of East 89th Street. "
-    "On Saturday evenings from five to eight you pay what you wish."
-)
-
-#: What the author writes for the origins beat once the 1939 claim joins
-#: it (file order: collecting, completed, then the appended 1939 claim).
-RERUN_NARRATION = (
-    ORIGINS_NARRATION + " "
-    "In 1939 Hilla Rebay ran a temporary museum for him on 54th Street, named for "
-    "non-objective painting."
 )
 
 ENRICHMENT: dict = {
@@ -145,165 +114,6 @@ ENRICHMENT: dict = {
     "sub_location": "",
     "trigger_address": "",
 }
-
-
-def _pointer_source(source_id: str, chunk: str, span: str, as_of: int, **extra: Any) -> dict:
-    """A source as it sits on disk: a {byte_span, sha256} pointer into the real
-    chunk, minted from the verbatim span, the span kept so the verdict binds
-    over it (the committed corpus keeps only the pointer, `run.beat_record`)."""
-    chunk_text = (REPO_ROOT / "Books" / CITY / source_id / f"{chunk}.txt").read_text()
-    raw = gates.locate_raw_span(span, chunk_text)
-    assert raw is not None, f"span is not verbatim in {chunk}: {span!r}"
-    byte_span, sha = model.span_pointer(chunk_text, raw[0], raw[1])
-    return {
-        "source_id": source_id,
-        "chunk": chunk,
-        "byte_span": list(byte_span),
-        "sha256": sha,
-        "span": span,
-        "as_of": as_of,
-        "rights_basis": "owned_copy",
-        "stated_value": None,
-        **extra,
-    }
-
-
-def _lp_claim(claim_id: str, item: dict) -> dict:
-    """A resolved, single-source Lonely Planet claim as it sits on disk."""
-    return {
-        "claim_id": claim_id,
-        "text": item["text"],
-        "kind": item["kind"],
-        "status": "resolved",
-        "sources": [_pointer_source(LP_SOURCE, LP_CHUNK, item["span"], 2023)],
-        "resolved_value": None,
-        "resolution": None,
-        "verdict": {
-            "judge_model": RESPONSE_JUDGE_MODEL,
-            "entailed": True,
-            "bound_to": model.bind(item["text"], item["span"]),
-        },
-    }
-
-
-def _beat(beat_id: str, story_slug: str, title: str, beat_type: str, claims: list[dict],
-          narration_text: str) -> dict:
-    return {
-        "beat_id": beat_id,
-        "city_name": CITY,
-        "poi_name": PLACE,
-        "story_slug": story_slug,
-        "title": title,
-        "beat_type": beat_type,
-        "lenses": ["hidden_history"],
-        "sub_location": None,
-        "trigger_address": None,
-        "claims": claims,
-        "narration": {
-            "text": narration_text,
-            "claims_hash": model.claims_hash(claims),
-            "author_model": RESPONSE_AUTHOR_MODEL,
-            "verdict": {
-                "judge_model": RESPONSE_JUDGE_MODEL,
-                "sentences_entailed": 2,
-                "sentences_total": 2,
-                "bound_to": model.bind(narration_text),
-            },
-            "flags": [],
-        },
-        "physical_cues": [],
-        "entities": [],
-        "narrative_function": None,
-        "emotional_register": None,
-        "sensory_anchor": False,
-        "inline_foreign_phrases": [],
-        "pronunciation": None,
-        "kid_friendly": None,
-        "duration_sec": narrate.duration_sec(narration_text),
-        "review": {"held": False, "reason": None},
-    }
-
-
-def existing_records() -> list[dict]:
-    """Two Lonely Planet beats at the place, valid on disk: the origins
-    story (collecting + completed — no 1939 claim) and a stop orientation."""
-    origins = _beat(
-        ORIGINS_ID, "how-the-museum-came-to-be", STORY_TITLE, "anecdote",
-        [_lp_claim("c01", COLLECTING), _lp_claim("c02", COMPLETED)], ORIGINS_NARRATION,
-    )
-    visiting = _beat(
-        VISITING_ID, "visiting-the-guggenheim", "Visiting the Guggenheim", "stop_orientation",
-        [_lp_claim("c01", ADDRESS), _lp_claim("c02", HOURS_2023)], VISITING_NARRATION,
-    )
-    records = [origins, visiting]
-    assert model.validate(records) == []
-    return records
-
-
-def merged_beat_with_judgment() -> dict:
-    """The origins beat after a `same` fold whose Frommer's source judges
-    c02 (ADR-0004): "Visiting this 1959 masterpiece" carries
-    `judgments: ["masterpiece"]`, which c02's text lacks. Valid on disk:
-    its narration hash is recomputed over the judged line."""
-    completed = _lp_claim("c02", COMPLETED)
-    frommers = _pointer_source(
-        "frommers-nyc-2024", "chunk-05-ch05-uptown",
-        "Visiting this 1959 masterpiece", 2024, judgments=["masterpiece"],
-    )
-    completed["sources"].append(frommers)
-    completed["resolution"] = {"by": "corroborated"}
-    completed["verdict"]["bound_to"] = model.bind(
-        COMPLETED["text"], "\n".join(s["span"] for s in completed["sources"])
-    )
-    record = _beat(
-        ORIGINS_ID, "how-the-museum-came-to-be", STORY_TITLE, "anecdote",
-        [_lp_claim("c01", COLLECTING), completed], ORIGINS_NARRATION,
-    )
-    assert model.validate([record]) == []
-    return record
-
-
-COMPLETION_ID = f"{CITY}/{model.slug(PLACE)}/the-1959-building"
-COMPLETION_NARRATION = (
-    "The building was finished in 1959, by which time both Wright and Guggenheim had died. "
-    "A ticket cost fifty cents when the doors opened in October 1959."
-)
-
-#: What the author writes for the new story once its completion claim has
-#: folded into the corpus: its two unmatched claims only.
-REMAINDER_NARRATION = (
-    "Solomon Guggenheim started buying abstract art late in life on the advice "
-    "of Hilla Rebay. "
-    "In 1939 Hilla Rebay ran a temporary museum for him on 54th Street, named for "
-    "non-objective painting."
-)
-
-
-def folding_records() -> list[dict]:
-    """The visiting beat plus a sidebar holding the completion claim and the
-    ticket claim: the job's story shares the completion fact with the corpus
-    and nothing else, so it stays a new story that folds one claim."""
-    visiting = existing_records()[1]
-    completion = _beat(
-        COMPLETION_ID, "the-1959-building", "The 1959 building", "sidebar",
-        [_lp_claim("c01", COMPLETED), _lp_claim("c02", TICKET)], COMPLETION_NARRATION,
-    )
-    records = [visiting, completion]
-    assert model.validate(records) == []
-    return records
-
-
-def seed_beats(data_root: Path, records: list[dict]) -> Path:
-    """The engine's stories already in the city, written the way the engine
-    writes them: as stories in the city's story file, with their full records
-    in the fact list beside it. Needs `chunk_dir` made first (the story
-    checker reads the book text). Returns the story file's path."""
-    city_dir = data_root / CITY
-    city_files.commit(
-        city_dir, records, {"city": CITY, "books_processed": []},
-        data_root.parent / "Books" / CITY,
-    )
-    return city_dir / city_files.BEATS_FILE
 
 
 def engine_records(data_root: Path) -> list[dict]:
@@ -385,7 +195,6 @@ def stories_answer(*, place: str = PLACE, claim_ids: list[str] | None = None) ->
 
 
 TICKET_STORY_TITLE = "Fifty cents at the door"
-TICKET_BEAT_ID = f"{CITY}/{model.slug(PLACE)}/{model.slug(TICKET_STORY_TITLE)}"
 
 
 def ticket_story_answer(claim_id: str = "c04") -> llm.MockAnswer:
@@ -436,52 +245,59 @@ def narration_answer(text: str = NARRATION) -> llm.MockAnswer:
     return _author({"narration": text})
 
 
-def sentence_verdicts(
-    claim_texts: list[str],
-    text: str = NARRATION,
-    *,
-    attempt: int = 1,
-    refused: dict[int, str] | None = None,
-) -> dict[str, llm.MockAnswer]:
-    """One verdict per sentence of `text`, keyed the way P5 keys them: by
-    the claims_hash P4 stamps on the draft and the attempt. `refused`
-    maps a sentence index to the judge's reason for refusing it."""
-    refused = refused or {}
+def check_answer(u: unit_mod.Unit, text: str = NARRATION) -> dict[str, llm.MockAnswer]:
+    """The story check finding nothing wrong with the scripted story told as `text`."""
     draft = narrate.NarrationDraft(
         text=text,
-        claims_hash=model.claims_hash([{"text": t, "status": "resolved"} for t in claim_texts]),
+        claims_hash=model.claims_hash([{"text": c["text"], "status": "resolved"}
+                                       for c in CLAIMS]),
         author_model=RESPONSE_AUTHOR_MODEL,
-        duration_sec=narrate.duration_sec(text),
+        duration_sec=0,
     )
+    key = f"{u.key}:{STORY_SLUG}"
     return {
-        judge_narration.sentence_custom_id(draft, i, attempt): _judge(
-            {"entailed": False, "reason": refused[i]}
-            if i in refused
-            else {"entailed": True, "reason": "a claim states it"}
+        judge_narration.check_custom_id(key, draft, 1): _judge(
+            {"flags": [], "only_temporary": False}
         )
-        for i in range(len(judge_narration.sentences(text)))
     }
 
 
-def merge_answer(story: str, beat_id: str, claims: list[dict]) -> llm.MockAnswer:
-    return llm.MockAnswer(
-        text=json.dumps({"story": story, "beat_id": beat_id, "claims": claims}),
-        model_id=RESPONSE_MERGE_MODEL,
+def today_answer(u: unit_mod.Unit) -> dict[str, llm.MockAnswer]:
+    """Every fact of the scripted story is confirmed online in its book's words."""
+    claims = tuple(
+        (SimpleNamespace(draft=SimpleNamespace(text=claim["text"])), "") for claim in CLAIMS
     )
+    question = still_true.Question(f"{u.key}:{STORY_SLUG}", PLACE, "", claims)
+    return {still_true.custom_id(question, 1): _judge({"facts": [
+        {"fact": f"f{n:02d}", "label": "fact", "tell": claim["text"],
+         "sources": ["https://example.org/museum"], "why": "confirmed"}
+        for n, claim in enumerate(CLAIMS, 1)
+    ]})}
 
 
 def script(u: unit_mod.Unit, *, place: str = PLACE) -> dict[str, Any]:
-    """The whole happy-path script for one job over `u`: kwargs for
-    `llm.MockClient(events, **script(u))`."""
+    """The happy path for a book's job over `u`: kwargs for `llm.MockClient`."""
     claim_ids = [f"c{i:02d}" for i in range(1, len(CLAIMS) + 1)]
     return {
-        "answers": {"author": [stories_answer(place=place), narration_answer()]},
+        "answers": {"author": [stories_answer(place=place)]},
         "batch_answers": {
             u.custom_id(1): claims_answer(),
             **verdicts(u, claim_ids),
             **omissions_answer(u),
-            **sentence_verdicts([c["text"] for c in CLAIMS]),
         },
+    }
+
+
+def stories_script(u: unit_mod.Unit) -> dict[str, Any]:
+    """The happy path for the stories job over that book's facts."""
+    return {
+        "answers": {
+            "merge_judge": [
+                llm.MockAnswer(text='{"groups": []}', model_id=RESPONSE_MERGE_MODEL)
+            ],
+            "author": [narration_answer()],
+        },
+        "batch_answers": {**today_answer(u), **check_answer(u)},
     }
 
 

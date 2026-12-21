@@ -17,7 +17,7 @@ from pathlib import Path
 import pytest
 
 import scripts.ingest_job as ingest_job
-from src.ingest import jobs, llm
+from src.ingest import jobs, llm, pricing
 from tests import ingest_job_script as script_mod
 
 
@@ -45,15 +45,6 @@ def _mock_env(tmp_path, monkeypatch) -> dict:
     return {"chunks": chunks, "repo_data": repo_data, "data_root": data_root, "argv": argv}
 
 
-
-def _fact_list(city_dir: Path, records: list[dict]) -> None:
-    """The engine's records as a finished job leaves them in the fact list.
-    The summary reads only these, never the story rows."""
-    (city_dir / "beats.json").write_text("[]", encoding="utf-8")
-    (city_dir / "claims.json").write_text(
-        json.dumps([{"row_id": None, "row_hash": None, "record": r} for r in records]),
-        encoding="utf-8",
-    )
 
 def test_the_data_root_is_created_from_the_repos_poi_file_and_never_overwritten(tmp_path):
     """The new-schema beats file lives in a root beside data/ until the
@@ -135,115 +126,12 @@ def test_without_yes_the_estimate_is_printed_and_nothing_runs(tmp_path, monkeypa
     assert "expected (re-asks at measured rates): $" in out  # the number the go decision reads
     assert "cap-bound (every row at its max_tokens): $" in out  # the true upper limit
     assert "ceiling" not in out
-    assert "P1" in out and "P6" in out
+    assert "P1" in out and "P3" in out and "MATCH" not in out
     assert "in/call=" in out  # per-call input, so each model's own token count is visible
     assert "--yes" in out
     beats = ws["data_root"] / script_mod.CITY / "beats.json"
     assert json.loads(beats.read_text(encoding="utf-8")) == []
     assert "phase P1" not in out
-
-
-def test_with_yes_the_job_commits_writes_its_log_and_prints_the_measurements(
-    tmp_path, monkeypatch, capsys
-):
-    """With `--yes` the job runs P0-P7 on the provider the env names and
-    commits into the data root's beats file. Because the store is
-    process-local, the WHOLE job log is written to
-    `{data_root}/{city}/jobs/{job_id}.jsonl` (one event per line, the
-    estimate first, P7 last) so the slice-9 measurements survive the
-    process; the run closes with the summary the owner reads: status and
-    beats written, the P6 hold rate with its denominator spelled out
-    (here: one story, skipped because no beat was at the place, so no
-    merge was judged and the rate is n/a), and the P3 precision counters
-    (attempt-one refusals, drops, leak-gate drops)."""
-    ws = _mock_env(tmp_path, monkeypatch)
-
-    rc = ingest_job.main([*ws["argv"], "--yes"])
-
-    out = capsys.readouterr().out
-    assert rc == 0, out
-    records = script_mod.engine_records(ws["data_root"])
-    assert [r["beat_id"] for r in records] == [script_mod.BEAT_ID]
-
-    logs = list((ws["data_root"] / script_mod.CITY / "jobs").glob("*.jsonl"))
-    assert len(logs) == 1
-    lines = [json.loads(line) for line in logs[0].read_text(encoding="utf-8").splitlines()]
-    assert lines[0]["message"] == "cost_estimate"
-    assert lines[-1]["kind"] == "phase" and lines[-1]["message"] == "P7"
-    assert [line["seq"] for line in lines] == list(range(1, len(lines) + 1))
-
-    assert "status=committed" in out and "beats_written=1" in out
-    assert "stories=1" in out and "merge_judged=0" in out and "held=0" in out
-    assert "skipped_no_beat=1" in out and "new_place=0" in out and "hold_rate=n/a" in out
-    assert "refused_attempt1=0" in out and "dropped=0" in out and "leak_gate_drops=0" in out
-
-
-def test_the_summary_measures_real_calls_and_spend_against_the_estimate(
-    tmp_path, monkeypatch, capsys
-):
-    """Slice 9's bar is "cost within 25% of the estimate", so the run must
-    measure itself: the CLI counts every call the client actually made,
-    per phase (a batch counts each prompt), prices the usage the
-    completions report at the same table the estimate used, and prints
-    both beside the estimate. On the scripted mock the Guggenheim job
-    makes one P1, one P2, four P3 (three verdicts + the omission check),
-    one P4, one P5 batch of the narration's sentences and no P6 call, and
-    the mock reports zero usage, so actual spend is $0."""
-    ws = _mock_env(tmp_path, monkeypatch)
-
-    rc = ingest_job.main([*ws["argv"], "--yes"])
-
-    out = capsys.readouterr().out
-    assert rc == 0, out
-    assert "spend: projected=$" in out and "actual=$0.0000" in out
-    assert "cap_bound=$" in out and "actual/projected=" in out and "ceiling" not in out
-    calls_line = next(line for line in out.splitlines() if line.startswith("calls:"))
-    assert "P2 est=2 act=1" in calls_line  # group + its re-ask row, no fan-out; one real call
-    assert "P3 est=" in calls_line and "act=4" in calls_line
-    assert "P6 est=" in calls_line and "act=0" in calls_line
-
-
-def test_a_story_held_at_p4_survives_the_cli_in_the_held_sidecar(tmp_path, monkeypatch, capsys):
-    """Slice 9 job 1 run 4 end to end: the CLI runs a job whose only story's
-    narration copies the source twice, the story is held at P4, the process
-    returns — and the held story is on disk with its judged claims whole, in
-    `{data_root}/{city}/held/{job_id}.jsonl`, where the next session can
-    re-narrate it. Before this, the item lived only in the process."""
-    ws = _mock_env(tmp_path, monkeypatch)
-    unit = script_mod.unit(ws["chunks"])
-    lifted = (
-        "Solomon Guggenheim bought abstract art at the behest of his art adviser, "
-        "an eccentric German baroness named Hilla Rebay."
-    )
-    lifted_again = (
-        "A mining magnate began acquiring abstract art in his 60s at the behest of "
-        "his adviser, Hilla Rebay."
-    )
-    scripted = script_mod.script(unit)
-    scripted["answers"]["author"] = [
-        scripted["answers"]["author"][0],
-        script_mod.narration_answer(lifted),
-        script_mod.narration_answer(lifted_again),
-        # ADR-0005's one more try at P4, lifted again, so the story stays held.
-        script_mod.narration_answer(lifted),
-        script_mod.narration_answer(lifted_again),
-    ]
-    script_mod.write_script(tmp_path / "script.json", scripted)
-
-    rc = ingest_job.main([*ws["argv"], "--yes"])
-
-    out = capsys.readouterr().out
-    assert rc == 0, out
-    assert "status=committed" in out and "beats_written=0" in out
-    sidecars = list((ws["data_root"] / script_mod.CITY / "held").glob("*.jsonl"))
-    assert len(sidecars) == 1
-    items = [json.loads(line) for line in sidecars[0].read_text(encoding="utf-8").splitlines()]
-    assert [(i["kind"], i["story_slug"], i["shown"]["phase"]) for i in items] == [
-        ("narration_held", script_mod.STORY_SLUG, "P4")
-    ]
-    spans = [c["draft"]["source"]["span"] for c in items[0]["shown"]["judged_claims"]]
-    assert spans == [c["span"] for c in script_mod.CLAIMS]
-    assert f"queued narration_held {script_mod.STORY_SLUG} -> {sidecars[0]}" in out
 
 
 def test_the_job_log_survives_a_run_that_dies_mid_way(tmp_path, monkeypatch):
@@ -390,6 +278,59 @@ def test_every_new_review_item_is_written_to_the_held_sidecar_as_it_is_queued(tm
     assert lines[0]["item_id"] == jobs.shown_hash(held)
 
 
+def test_a_resume_withdraws_the_items_its_rerun_phases_had_queued(tmp_path):
+    """An item queued by a phase that a resume runs again is stale: the phase will
+    queue what still needs a person. Withdrawing from P5 drops this job's P5 and P7
+    items, from memory and from the held file; its P4 item and another job's items
+    stay."""
+    store = ingest_job._PrintingStore(tmp_path / "new_york" / "jobs")
+    job, other = (
+        store.create(city="new_york", source={"kind": "book", "chunk_dir": "x"}, as_of=2022,
+                     rights_basis="owned_copy")
+        for _ in range(2)
+    )
+    for job_id, phase, reason in (
+        (job.id, "P4", "lift"), (job.id, "P5", "check"), (job.id, "P7", "arc"),
+        (other.id, "P5", "other job"),
+    ):
+        store.queue(
+            job_id=job_id, city="new_york", kind="narration_held", story_slug=reason,
+            place="P", reason=reason, shown={"reason": reason, "job": job_id},
+            held_back={"claims": 1, "duration_sec": 0}, phase=phase,
+        )
+
+    store.withdraw(job.id, "P5")
+
+    assert sorted(i.reason for i in store.items("new_york")) == ["lift", "other job"]
+    sidecar = tmp_path / "new_york" / "held" / f"{job.id}.jsonl"
+    on_disk = [json.loads(line)["reason"] for line in sidecar.read_text().splitlines()]
+    assert on_disk == ["lift"]
+
+    # A new process sees only the file: withdrawing there clears it the same way.
+    fresh = ingest_job._PrintingStore(tmp_path / "new_york" / "jobs")
+    store.queue(
+        job_id=job.id, city="new_york", kind="new_place", story_slug="s", place="P",
+        reason="again", shown={"reason": "again"}, held_back={"claims": 1}, phase="P5",
+    )
+    fresh.withdraw(job.id, "P4")
+    assert sidecar.read_text() == ""
+
+
+def test_only_an_item_with_no_safe_default_waits_for_a_person():
+    """A story the job already settled (left out, or written as its own story) is a
+    record, not a decision: the pile a person works through holds only items with no
+    default applied and no decision yet."""
+    store = jobs.IngestJobStore()
+    for reason, default in (("left out", {"applied": "left_out"}), ("new place", None)):
+        store.queue(
+            job_id="j", city="new_york", kind="new_place", story_slug=reason, place="P",
+            reason=reason, shown={"reason": reason}, held_back={"claims": 1}, default=default,
+        )
+
+    assert [i.reason for i in store.for_review("new_york")] == ["new place"]
+    assert len(store.items("new_york")) == 2
+
+
 class _UsageOf:
     def __init__(self, i: int, o: int) -> None:
         self.input_tokens, self.output_tokens = i, o
@@ -431,46 +372,184 @@ def test_the_meter_keeps_tokens_per_phase(capsys):
             phase=call.phase, role=call.role, model_id="claude-opus-5", batch=False,
             calls=0, input_tokens=0, output_tokens=0, usd=0.0,
         )
-        for call in ingest_job.run.PLAN
+        for call in (row.call for row in pricing.BOOK_PLAN)
     ]
     estimate = ingest_job.llm.CostEstimate(
         units=1, rows=zero_rows, total_input_tokens=0, total_output_tokens=0, total_usd=0.0,
         prices_cached_on="x",
     )
-    lines = ingest_job._spend_lines(estimate, meter)
+    lines = ingest_job._spend_lines(estimate, pricing.BOOK_PLAN, meter)
     calls_line = next(line for line in lines if line.startswith("calls:"))
     assert "P4 est=0 act=2 in/call=500 out/call=900" in calls_line
     assert "P3 est=0 act=2 in/call=6000 out/call=90" in calls_line
 
 
-def test_the_hold_rate_counts_only_stories_a_merge_actually_judged(tmp_path):
-    """Job 1's summary printed merge_judged=12 on a run whose P6 made zero
-    calls: the denominator was stories minus `merge_skipped`, and a story
-    at a NEW place skips the merge without that event. A story is judged
-    only when a merge decided it (`merge_decided`) or held it (`beat_held`
-    in P6); the rate is held over judged, and the stories that never
-    reached a merge are reported by why."""
+def _jobs_on_disk(ws) -> list[str]:
+    folder = ws["data_root"] / script_mod.CITY / "jobs"
+    return [p.name for p in folder.iterdir() if p.is_dir()]
+
+
+def _answer_with(ws, scripted: dict) -> None:
+    script_mod.write_script(ws["chunks"].parent.parent.parent / "script.json", scripted)
+
+
+def _common(ws) -> list[str]:
+    return ["--city", script_mod.CITY, "--data-root", str(ws["data_root"]),
+            "--repo-data", str(ws["repo_data"])]
+
+
+def _stories_job(ws, *more: str) -> list[str]:
+    """The stories job's arguments over the one book job on disk, its answers scripted."""
+    [book] = _jobs_on_disk(ws)
+    _answer_with(ws, script_mod.stories_script(script_mod.unit(ws["chunks"])))
+    return [*_common(ws), "--facts-from", book, *more]
+
+
+def test_a_books_job_prints_its_facts_its_calls_and_writes_its_log(tmp_path, monkeypatch, capsys):
+    ws = _mock_env(tmp_path, monkeypatch)
+
+    rc = ingest_job.main([*ws["argv"], "--yes"])
+
+    out = capsys.readouterr().out
+    assert rc == 0, out
+    assert "summary: status=facts_ready" in out and "facts: 3 in 1 stories" in out
+    assert "refused_attempt1=0 dropped=0 leak_gate_drops=0" in out
+    assert "spend: projected=$" in out and "actual=$0.0000" in out
+    calls_line = next(line for line in out.splitlines() if line.startswith("calls:"))
+    assert "P2 est=2 act=1" in calls_line  # the grouping and its redo; one real call
+    assert "act=4" in calls_line.split("P3 est=")[1]  # three claims and the omission check
+    [log] = (ws["data_root"] / script_mod.CITY / "jobs").glob("*.jsonl")
+    lines = [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()]
+    assert lines[0]["message"] == "cost_estimate"
+    assert (lines[-1]["kind"], lines[-1]["message"]) == ("phase", "P3")
+    assert [line["seq"] for line in lines] == list(range(1, len(lines) + 1))
+
+
+def test_the_stories_job_is_priced_first_then_writes_and_says_what_became_of_each_story(
+    tmp_path, monkeypatch, capsys
+):
+    ws = _mock_env(tmp_path, monkeypatch)
+    assert ingest_job.main([*ws["argv"], "--yes"]) == 0
+    argv = _stories_job(ws)
+    capsys.readouterr()
+
+    assert ingest_job.main(argv) == 2
+    out = capsys.readouterr().out
+    assert "estimated spend: $" in out and "MATCH" in out and "P1 " not in out
+    assert len(_jobs_on_disk(ws)) == 1  # nothing ran
+
+    assert ingest_job.main([*argv, "--yes"]) == 0
+    out = capsys.readouterr().out
+    assert "summary: status=committed beats_written=1" in out
+    assert "stories: produced=1 written=1" in out
+    assert [r["beat_id"] for r in script_mod.engine_records(ws["data_root"])] == [
+        script_mod.BEAT_ID
+    ]
+
+
+def test_a_refresh_asks_only_what_is_over_a_year_old_and_keeps_unchanged_stories(
+    tmp_path, monkeypatch, capsys
+):
+    ws = _mock_env(tmp_path, monkeypatch)
+    assert ingest_job.main([*_common(ws), "--refresh"]) == 2
+    assert "no stories from the engine yet" in capsys.readouterr().out
+    assert ingest_job.main([*ws["argv"], "--yes"]) == 0
+    assert ingest_job.main([*_stories_job(ws), "--yes"]) == 0
+    capsys.readouterr()
+
+    assert ingest_job.main([*_common(ws), "--refresh", "--yes"]) == 0
+    out = capsys.readouterr().out
+    assert "stories kept as they were (facts unchanged): 1" in out
+    calls_line = next(line for line in out.splitlines() if line.startswith("calls:"))
+    # Nothing is looked up again and no story is written or checked again.
+    assert all(f"{p} est={n} act=0" in calls_line
+               for p, n in (("TODAY", 1), ("P4", 3), ("P5", 2)))
+
+
+def test_adding_a_book_the_city_already_has_is_refused(tmp_path, monkeypatch, capsys):
+    ws = _mock_env(tmp_path, monkeypatch)
+    assert ingest_job.main([*ws["argv"], "--yes"]) == 0
+    assert ingest_job.main([*_stories_job(ws), "--yes"]) == 0
+    [book] = [j for j in _jobs_on_disk(ws)
+              if json.loads((ws["data_root"] / script_mod.CITY / "jobs" / j / "job.json")
+                            .read_text())["source"]["kind"] == "book"]
+    capsys.readouterr()
+    assert ingest_job.main([*_common(ws), "--add-book", book, "--yes"]) == 2
+    assert "already has the stories" in capsys.readouterr().out
+
+
+def test_a_story_that_cannot_be_written_is_on_disk_whole_for_later(tmp_path, monkeypatch, capsys):
+    """The review queue lives in the process; the held file is what survives it."""
+    ws = _mock_env(tmp_path, monkeypatch)
+    assert ingest_job.main([*ws["argv"], "--yes"]) == 0
+    argv = _stories_job(ws, "--yes")
+    scripted = script_mod.stories_script(script_mod.unit(ws["chunks"]))
+    scripted["answers"]["author"] = [script_mod.narration_answer("Imagine the museum.")] * 4
+    _answer_with(ws, scripted)
+    capsys.readouterr()
+
+    assert ingest_job.main(argv) == 0
+
+    out = capsys.readouterr().out
+    assert "stories: produced=1 left_out=1" in out
+    assert f"left out [narration] {script_mod.STORY_SLUG}: framing" in out
+    [held] = (ws["data_root"] / script_mod.CITY / "held").glob("*.jsonl")
+    [item] = [json.loads(line) for line in held.read_text(encoding="utf-8").splitlines()]
+    assert (item["kind"], item["phase"]) == ("narration_held", "P4")
+    assert [c["draft"]["text"] for c in item["shown"]["judged_claims"]] == [
+        c["text"] for c in script_mod.CLAIMS
+    ]
+
+
+def test_the_fates_always_add_up_to_the_stories_produced(tmp_path):
+    """Rules must not kill good stories unseen: every story a book gave ends one way, and
+    one that is not told names the rule that stopped it."""
     store = ingest_job._PrintingStore(tmp_path / "jobs")
-    job = store.create(
-        city="new_york", source={"kind": "book", "chunk_dir": "x"}, as_of=2022,
-        rights_basis="owned_copy",
-    )
-    for slug in ("a", "b", "c"):
-        store.append_event(job.id, "info", "merge_skipped", data={"story_slug": slug})
-    store.append_event(job.id, "info", "merge_decided", data={"story_slug": "d", "story": "same"})
-    store.append_event(
-        job.id, "info", "beat_held", data={"story_slug": "e", "phase": "P6", "reason": "disagree"}
-    )
-    store.set_phase(job.id, "P6", {"new": ["a", "b", "c", "f", "g"], "applied": ["d"]})
-    store.set_phase(job.id, "P7", {"written": 6})
-    finished = store.get(job.id)
+    job = store.create(city="new_york", source={"kind": "facts", "jobs": ["b"]})
+    keys = ["kept", "waits", "thin", "absorbed", "alone", "unsaid", "lifted"]
+    store.set_phase(job.id, "MATCH", {
+        "stories": [], "produced": [
+            {"key": k, "story_slug": k, "place": "P", "title": k, "facts": []} for k in keys
+        ],
+        "settled": [
+            {"event": "story_joined", "key": "thin", "into": "kept"},
+            {"event": "story_told_elsewhere", "key": "absorbed"},
+            {"event": "story_left_out", "key": "alone", "rule": "too_few_facts", "reason": "r"},
+        ],
+    })
+    for key, rule in (("unsaid", "narration"), ("lifted", "commit_check")):
+        store.append_event(job.id, "info", "story_left_out", data={
+            "key": key, "story_slug": key, "place": "P", "rule": rule, "reason": "why"})
+    store.set_phase(job.id, "P7", {"written": {"kept": "id1", "waits": "id2"},
+                                   "waiting": ["waits"]})
 
-    text = ingest_job.summary(finished, tmp_path / "x.jsonl")
+    fates = {r["key"]: (r["fate"], r["rule"]) for r in ingest_job.story_fate_rows(job)}
 
-    assert (
-        "p6: stories=7 merge_judged=2 held=1 skipped_no_beat=3 new_place=2 hold_rate=0.50"
-        in text
-    )
+    assert fates == {
+        "kept": ("written", None), "waits": ("waiting", None), "thin": ("joined", None),
+        "absorbed": ("told_elsewhere", None), "alone": ("left_out", "too_few_facts"),
+        "unsaid": ("left_out", "narration"), "lifted": ("left_out", "commit_check"),
+    }
+    text = ingest_job.summary(job, tmp_path / "x.jsonl")
+    assert "produced=7 joined=1 left_out=3 told_elsewhere=1 waiting=1 written=1" in text
+
+
+def test_summary_of_reprints_a_finished_job_from_disk_and_writes_nothing(
+    tmp_path, monkeypatch, capsys
+):
+    ws = _mock_env(tmp_path, monkeypatch)
+    assert ingest_job.main([*ws["argv"], "--yes"]) == 0
+    [book] = _jobs_on_disk(ws)
+    assert ingest_job.main(_stories_job(ws, "--yes")) == 0
+    [stories] = [job for job in _jobs_on_disk(ws) if job != book]
+    capsys.readouterr()
+    before = sorted((p, p.stat().st_mtime) for p in ws["data_root"].rglob("*"))
+
+    for job, said in ((book, "facts: 3 in 1 stories"), (stories, "produced=1 written=1")):
+        assert ingest_job.main([*_common(ws), "--summary-of", job]) == 0
+        assert said in capsys.readouterr().out
+
+    assert sorted((p, p.stat().st_mtime) for p in ws["data_root"].rglob("*")) == before
 
 
 def _kill_in_p3(ws, capsys) -> str:
@@ -494,49 +573,95 @@ def _kill_in_p3(ws, capsys) -> str:
     return job_dirs[0].name
 
 
-def _resume_script(ws) -> None:
-    """Answers for P3 onward only: no P1 claims answer and no P2 stories
-    answer, so a resume that repaid P1 or P2 could not commit the beat."""
-    unit = script_mod.unit(ws["chunks"])
-    full = script_mod.script(unit)
-    batch = dict(full["batch_answers"])
-    del batch[unit.custom_id(1)]
-    script_mod.write_script(
-        ws["chunks"].parent.parent.parent / "script.json",
-        {"answers": {"author": [script_mod.narration_answer()]}, "batch_answers": batch},
-    )
-
-
-def test_a_job_killed_in_p3_resumes_from_its_phase_files_without_repaying_p1_or_p2(
-    tmp_path, monkeypatch, capsys
-):
-    """Slice 9 job 2 lost ten hours three times because phase outputs lived
-    only in the CLI's process. Each phase's output is now written under
-    `{data_root}/{city}/jobs/{job_id}/`, and `--resume JOB_ID --yes` rebuilds
-    the job from disk and runs from the first missing phase: with a script
-    that holds no P1 or P2 answers it still commits the beat, and the job log
-    carries a `resumed` event and continues its seq numbering."""
+def test_a_job_killed_in_p3_resumes_without_repaying_p1_or_p2(tmp_path, monkeypatch, capsys):
+    """The script for the resume holds no P1 or P2 answer, so repaying either would fail."""
     ws = _mock_env(tmp_path, monkeypatch)
     job_id = _kill_in_p3(ws, capsys)
     job_dir = ws["data_root"] / script_mod.CITY / "jobs" / job_id
     assert sorted(p.name for p in job_dir.glob("P*.json")) == ["P0.json", "P1.json", "P2.json"]
-    assert (job_dir / "job.json").exists()
-    _resume_script(ws)
+    unit = script_mod.unit(ws["chunks"])
+    batch = dict(script_mod.script(unit)["batch_answers"])
+    del batch[unit.custom_id(1)]
+    _answer_with(ws, {"answers": {}, "batch_answers": batch})
 
-    rc = ingest_job.main(["--city", script_mod.CITY, "--data-root", str(ws["data_root"]),
-                          "--repo-data", str(ws["repo_data"]), "--resume", job_id, "--yes"])
+    rc = ingest_job.main([*_common(ws), "--resume", job_id, "--yes"])
 
     out = capsys.readouterr().out
     assert rc == 0, out
-    assert "status=committed" in out
-    records = script_mod.engine_records(ws["data_root"])
-    assert [r["beat_id"] for r in records] == [script_mod.BEAT_ID]
-    assert records[0]["narration"]["text"] == script_mod.NARRATION
-    log_path = ws["data_root"] / script_mod.CITY / "jobs" / f"{job_id}.jsonl"
-    log = [json.loads(line) for line in log_path.read_text("utf-8").splitlines()]
-    resumed = [e for e in log if e["message"] == "resumed"]
-    assert resumed and resumed[0]["data"]["phases"] == ["P0", "P1", "P2"]
+    assert "status=facts_ready" in out
+    log = [json.loads(line) for line in
+           (job_dir.parent / f"{job_id}.jsonl").read_text("utf-8").splitlines()]
+    [resumed] = [e for e in log if e["message"] == "resumed"]
+    assert resumed["data"]["phases"] == ["P0", "P1", "P2"]
     assert [e["seq"] for e in log] == sorted({e["seq"] for e in log})  # no restart at 1
+
+
+@pytest.mark.parametrize(("case", "expected"), [
+    ("unknown", "unknown job"),
+    ("finished", "already finished"),
+    ("gap", "gap in the phase files"),
+    ("chunk_changed", "changed since it started"),
+    ("conflicting_as_of", "conflicts with the job's"),
+])
+def test_a_resume_that_could_repay_or_corrupt_is_refused_before_any_call(
+    tmp_path, monkeypatch, capsys, case, expected
+):
+    ws = _mock_env(tmp_path, monkeypatch)
+    job_id = _kill_in_p3(ws, capsys)
+    job_dir = ws["data_root"] / script_mod.CITY / "jobs" / job_id
+    extra: list[str] = []
+    if case == "unknown":
+        job_id = "nope"
+    elif case == "finished":
+        (job_dir / "P3.json").write_text("{}", encoding="utf-8")
+    elif case == "gap":
+        (job_dir / "P1.json").unlink()
+    elif case == "chunk_changed":
+        chunk = ws["chunks"] / f"{script_mod.LP_CHUNK}.txt"
+        chunk.write_text(chunk.read_text(encoding="utf-8") + "\nedited", encoding="utf-8")
+    else:
+        extra = ["--as-of", "1999"]
+
+    rc = ingest_job.main([*_common(ws), "--resume", job_id, "--yes", *extra])
+
+    out = capsys.readouterr().out
+    assert rc == 2, out
+    assert "resume refused" in out and expected in out, out
+
+
+@pytest.mark.parametrize(("case", "expected"), [
+    ("city_changed", "changed since the job started"),
+    ("facts_changed", "changed since it started"),
+    ("logged", "already finished"),
+])
+def test_a_stories_job_resumes_only_over_the_facts_and_files_it_started_with(
+    tmp_path, monkeypatch, capsys, case, expected
+):
+    ws = _mock_env(tmp_path, monkeypatch)
+    assert ingest_job.main([*ws["argv"], "--yes"]) == 0
+    [book] = _jobs_on_disk(ws)
+    argv = _stories_job(ws, "--yes")
+    scripted = script_mod.stories_script(script_mod.unit(ws["chunks"]))
+    _answer_with(ws, {**scripted, "batch_answers": {}})  # dies at the story check
+    assert ingest_job.main(argv) == 1
+    [job_id] = [job for job in _jobs_on_disk(ws) if job != book]
+    city_dir = ws["data_root"] / script_mod.CITY
+    if case == "city_changed":
+        (city_dir / "beats.json").write_text("[ ]", encoding="utf-8")
+    elif case == "facts_changed":
+        facts = city_dir / "jobs" / book / "P3.json"
+        facts.write_text(facts.read_text().replace("sixties", "fifties"), encoding="utf-8")
+    else:
+        (city_dir / "book-log.json").write_text(
+            json.dumps({"books_processed": [{"job_id": job_id}]}), encoding="utf-8")
+    _answer_with(ws, scripted)
+    capsys.readouterr()
+
+    rc = ingest_job.main([*_common(ws), "--resume", job_id, "--yes"])
+
+    out = capsys.readouterr().out
+    assert rc == 2, out
+    assert "resume refused" in out and expected in out, out
 
 
 def test_a_phase_file_is_on_disk_before_its_phase_event_is_logged(tmp_path):
@@ -563,63 +688,6 @@ def test_a_phase_file_is_on_disk_before_its_phase_event_is_logged(tmp_path):
     }
 
 
-@pytest.mark.parametrize(
-    "case",
-    ["unknown", "committed_p7", "committed_book_log", "gap", "chunk_changed", "beats_changed",
-     "conflicting_as_of"],
-)
-def test_a_resume_that_could_repay_or_corrupt_is_refused_before_any_call(
-    tmp_path, monkeypatch, capsys, case
-):
-    """`--resume` refuses — exit 2, the reason printed, nothing run — for an
-    unknown job; a job that already committed (its P7.json, or the book log
-    naming its id: P7 commits before its phase file lands); phase files with
-    a gap; a source chunk whose text changed; a beats file another run
-    changed since the job started (a saved P6 holds the whole file); or a
-    flag that contradicts the job."""
-    ws = _mock_env(tmp_path, monkeypatch)
-    job_id = _kill_in_p3(ws, capsys)
-    city_dir = ws["data_root"] / script_mod.CITY
-    job_dir = city_dir / "jobs" / job_id
-    extra: list[str] = []
-    expected = {
-        "unknown": "unknown job", "committed_p7": "already committed",
-        "committed_book_log": "already committed", "gap": "gap",
-        "chunk_changed": "chunk", "beats_changed": "story file or fact list changed",
-        "conflicting_as_of": "as-of",
-    }[case]
-    if case == "unknown":
-        job_id = "0" * 32
-    elif case == "committed_p7":
-        (job_dir / "P7.json").write_text('{"written": 1}', encoding="utf-8")
-    elif case == "committed_book_log":
-        (city_dir / "book-log.json").write_text(
-            json.dumps({"city": script_mod.CITY, "books_processed": [{"job_id": job_id}]}),
-            encoding="utf-8",
-        )
-    elif case == "gap":
-        (job_dir / "P1.json").unlink()
-    elif case == "chunk_changed":
-        chunk = ws["chunks"] / f"{script_mod.LP_CHUNK}.txt"
-        chunk.write_text(chunk.read_text(encoding="utf-8") + "\nedited", encoding="utf-8")
-    elif case == "beats_changed":  # another job committed beats meanwhile
-        script_mod.seed_beats(ws["data_root"], script_mod.existing_records())
-    elif case == "conflicting_as_of":
-        extra = ["--as-of", "1999"]
-    _resume_script(ws)
-    before = (city_dir / "beats.json").read_bytes()
-
-    rc = ingest_job.main(["--city", script_mod.CITY, "--data-root", str(ws["data_root"]),
-                          "--repo-data", str(ws["repo_data"]), "--resume", job_id, "--yes",
-                          *extra])
-
-    out = capsys.readouterr().out
-    assert rc == 2, out
-    assert "resume refused" in out and expected in out, out
-    assert (city_dir / "beats.json").read_bytes() == before
-    assert "phase P3" not in out
-
-
 def test_the_summary_names_a_story_held_by_an_isolated_transport_failure(tmp_path):
     """The round collapse made a per-request transport failure hold ONE story
     (`story_held`) instead of the unit — so a job can now finish `committed`
@@ -641,7 +709,7 @@ def test_the_summary_names_a_story_held_by_an_isolated_transport_failure(tmp_pat
             "reason": "transport: batch unit 'lp-c61-j1' errored: boom",
         },
     )
-    store.set_phase(job.id, "P7", {"written": 41})
+    store.set_phase(job.id, "P3", {"stories": {}, "judged": {}})
     finished = store.get(job.id)
 
     text = ingest_job.summary(finished, tmp_path / "x.jsonl")
@@ -650,196 +718,19 @@ def test_the_summary_names_a_story_held_by_an_isolated_transport_failure(tmp_pat
     assert "derided-then-adored" in text and "errored" in text, text
 
 
-def test_stop_after_p3_runs_only_p1_to_p3_prices_only_them_and_writes_no_beat(
-    tmp_path, monkeypatch, capsys
-):
-    """A measurement of P1's claims needs P1-P3 exactly as a job runs them,
-    and nothing after: `--stop-after P3` ends the job after P3 with status
-    `stopped` (never `committed`: nothing was written), keeps P1-P3's saved
-    output for a later look, calls no P4, P5 or P6, and prints what P1-P3
-    alone are projected to cost beside the whole job's figure — a go must be
-    asked against the run's own price."""
-    ws = _mock_env(tmp_path, monkeypatch)
-
-    rc = ingest_job.main([*ws["argv"], "--stop-after", "P3", "--yes"])
-
-    out = capsys.readouterr().out
-    assert rc == 0, out
-    assert "summary: status=stopped" in out
-    stop_line = next(line for line in out.splitlines() if line.startswith("stop-after P3:"))
-    spend_line = next(line for line in out.splitlines() if line.startswith("spend:"))
-    stage = float(stop_line.split("projected=$")[1].split()[0])
-    whole = float(spend_line.split("projected=$")[1].split()[0])
-    assert 0 < stage < whole
-    assert "cap_bound=$" in stop_line and "expected=$" in stop_line
-    calls_line = next(line for line in out.splitlines() if line.startswith("calls:"))
-    for phase in ("P4", "P5", "P6"):
-        assert f"{phase} est=" in calls_line
-        assert f"{phase} est=" not in calls_line or calls_line.split(f"{phase} est=")[1].split(
-            "act="
-        )[1].split()[0] == "0", calls_line
-    assert "act=4" in calls_line.split("P3 est=")[1].split("|")[0]
-    city_dir = ws["data_root"] / script_mod.CITY
-    assert json.loads((city_dir / "beats.json").read_text(encoding="utf-8")) == []
-    (job_dir,) = [p for p in (city_dir / "jobs").iterdir() if p.is_dir()]
-    assert (job_dir / "P3.json").is_file() and not (job_dir / "P4.json").exists()
-
-
 def test_stop_after_p2_runs_only_p1_and_p2_and_prices_only_them(tmp_path, monkeypatch, capsys):
-    """Confirming the P2 re-ask fix on the production model (2026-11-30) needs P2 alone over
-    frozen P1 claims: `--stop-after P2` ends the job after P2 with status `stopped`, calls no
-    P3 judge, keeps P2's output, and prints P1-P2's own price.
-    [undo: drop "P2" from STOP_AFTER_ROWS or its early return -> RED]"""
     ws = _mock_env(tmp_path, monkeypatch)
 
     rc = ingest_job.main([*ws["argv"], "--stop-after", "P2", "--yes"])
 
     out = capsys.readouterr().out
     assert rc == 0, out
-    assert "summary: status=stopped" in out
-    stop_line = next(line for line in out.splitlines() if line.startswith("stop-after P2:"))
-    assert float(stop_line.split("projected=$")[1].split()[0]) > 0
+    assert "summary: status=stopped" in out and "only the rows this run can reach" in out
     calls_line = next(line for line in out.splitlines() if line.startswith("calls:"))
-    assert calls_line.split("P3 est=")[1].split("act=")[1].split()[0] == "0", calls_line
+    assert "P3" not in calls_line
     city_dir = ws["data_root"] / script_mod.CITY
     (job_dir,) = [p for p in (city_dir / "jobs").iterdir() if p.is_dir()]
     assert (job_dir / "P2.json").is_file() and not (job_dir / "P3.json").exists()
-
-
-def test_the_summary_says_what_became_of_every_story_and_which_rule_stopped_it(tmp_path):
-    """Owner, 2026-10-01: "make sure the rules we put in place aren't going to kill a ton
-    of good stories". Every story P2 produced ends one of four ways — written, written but
-    held, folded into an existing beat, or left out — and a story left out names the rule
-    that stopped it, read off its last hold. Before this, r5's three lost stories took a
-    hand-rolled script to find. Event shapes are r5's own. [undo: drop the stories line →
-    RED]"""
-    store = ingest_job._PrintingStore(tmp_path / "jobs")
-    job = store.create(
-        city="new_york", source={"kind": "book", "chunk_dir": "x"}, as_of=2024,
-        rights_basis="owned_copy",
-    )
-    place = "Frick Collection"
-    slugs = ["kept", "kept-held", "lifted", "folded", "one-fact"]
-    store.set_phase(job.id, "P2", {"stories": {"u1": [
-        {"story_slug": s, "place": place} for s in slugs
-    ]}})
-    ids = {s: f"new_york/frick-collection/{s}" for s in slugs}
-    store.set_phase(job.id, "P6", {"new": [ids["kept"], ids["kept-held"], ids["one-fact"]]})
-    beats = tmp_path / "beats.json"
-    _fact_list(tmp_path, [
-        {"beat_id": ids["kept"], "story_slug": "kept", "review": {"held": False}},
-        {"beat_id": ids["kept-held"], "story_slug": "kept-held", "review": {"held": True}},
-        {"beat_id": "new_york/frick-collection/older", "story_slug": "older",
-         "review": {"held": False}},
-    ])
-    store.set_phase(job.id, "P7", {"beats_path": str(beats), "written": 3})
-    for message, data in (
-        ("beat_held", {"story_slug": "lifted", "phase": "P4",
-                       "reason": "lift: 'for the deadly johnstown flood of 1889' copied"}),
-        ("merge_absorbed", {"story_slug": "folded"}),
-        ("commit_held", {"beat_id": ids["one-fact"], "errors": [
-            f"ARC_TOO_FEW_CLAIMS {ids['one-fact']}: beat_type 'anecdote' requires >=2 claims"
-        ]}),
-    ):
-        store.append_event(job.id, "info", message, data=data)
-
-    text = ingest_job.summary(store.get(job.id), tmp_path / "x.jsonl")
-
-    assert (
-        "stories: produced=5 written=2 (held=1) folded=1 left_out=2 "
-        "by_rule: arc_minimum=1 lift=1"
-    ) in text, text
-    assert "  left out [lift] lifted:" in text and "  left out [arc_minimum] one-fact:" in text
-
-
-def test_two_units_with_the_same_story_slug_are_two_stories_with_two_fates(tmp_path):
-    """The judge, 2026-10-01: P2 slugs are unique within a UNIT only, and the job writes a
-    second same-slug story at the same place as "<slug>-2" (run._free_slug). Keyed by
-    slug, both collapsed into one "written" — produced=2, written=1, left_out=0 — and a
-    story actually lost read as written. Each produced story now takes its own beat id,
-    and fates always add up to produced. [undo: match by bare slug → RED]"""
-    store = ingest_job._PrintingStore(tmp_path / "jobs")
-    job = store.create(
-        city="new_york", source={"kind": "book", "chunk_dir": "x"}, as_of=2024,
-        rights_basis="owned_copy",
-    )
-    place = "Frick Collection"
-    store.set_phase(job.id, "P2", {"stories": {
-        "u1": [{"story_slug": "visiting", "place": place}],
-        "u2": [{"story_slug": "visiting", "place": place},
-               {"story_slug": "visiting", "place": place}],
-    }})
-    first, second = "new_york/frick-collection/visiting", "new_york/frick-collection/visiting-2"
-    store.set_phase(job.id, "P6", {"new": [first, second]})
-    beats = tmp_path / "beats.json"
-    _fact_list(tmp_path, [
-        {"beat_id": first, "story_slug": "visiting", "review": {"held": False}},
-        {"beat_id": second, "story_slug": "visiting-2", "review": {"held": False}},
-    ])
-    store.set_phase(job.id, "P7", {"beats_path": str(beats), "written": 2})
-
-    text = ingest_job.summary(store.get(job.id), tmp_path / "x.jsonl")
-
-    assert "stories: produced=3 written=2 (held=0) folded=0 left_out=1 " in text, text
-    assert "  left out [unknown] visiting:" in text
-
-
-def test_summary_of_reprints_a_finished_jobs_summary_from_disk_and_writes_nothing(
-    tmp_path, monkeypatch, capsys
-):
-    """`--summary-of <job>` ($0, `make ingest-job-summary`): rebuilds a finished job from
-    its directory (`restore`) and prints the same summary, story fates included — so a
-    past job (job-B r3-r5) can be read the way the next one will be. It writes nothing.
-    [undo: drop the --summary-of branch → argparse refuses → RED]"""
-    ws = _mock_env(tmp_path, monkeypatch)
-    assert ingest_job.main([*ws["argv"], "--yes"]) == 0
-    capsys.readouterr()
-    jobs_dir = ws["data_root"] / script_mod.CITY / "jobs"
-    [job_id] = [p.name for p in jobs_dir.iterdir() if p.is_dir()]
-    before = sorted((p, p.stat().st_mtime) for p in ws["data_root"].rglob("*"))
-
-    rc = ingest_job.main(["--city", script_mod.CITY, "--data-root", str(ws["data_root"]),
-                          "--summary-of", job_id])
-
-    out = capsys.readouterr().out
-    assert rc == 0, out
-    assert "read from disk: phases P0 P1 P2 P3 P4 P5 P6 P7" in out
-    assert "stories: produced=1 written=1 (held=0) folded=0 left_out=0 by_rule: none" in out
-    assert sorted((p, p.stat().st_mtime) for p in ws["data_root"].rglob("*")) == before
-
-
-def test_a_story_whose_every_claim_the_claim_check_refused_is_left_out_by_that_rule(tmp_path):
-    """Job-B r5 (2026-10-01): three stories ("the famous dollhouse upstairs", the
-    Guggenheim's retrospectives and admission) left no event in the replay's log — P3, run
-    once in the original job, had refused every claim (one for saying "noted for its fame"
-    of "a famed dollhouse"). Their fate comes from P3's own record: no surviving claim →
-    left out [claim_check]. P3's story list is the one counted (it adds re-ask stories).
-    [undo: count P2 and skip the P3 check → "unknown" → RED]"""
-    store = ingest_job._PrintingStore(tmp_path / "jobs")
-    job = store.create(
-        city="new_york", source={"kind": "book", "chunk_dir": "x"}, as_of=2024,
-        rights_basis="owned_copy",
-    )
-    place = "Museum of the City of New York"
-    stories = [{"story_slug": "the-famous-dollhouse-upstairs", "place": place},
-               {"story_slug": "from-the-reask", "place": place}]
-    store.set_phase(job.id, "P2", {"stories": {"u1": stories[:1]}})
-    store.set_phase(job.id, "P3", {
-        "stories": {"u1": stories},
-        "judged": {"u1": {"the-famous-dollhouse-upstairs": [], "from-the-reask": [{"c": 1}]}},
-    })
-    kept = "new_york/museum-of-the-city-of-new-york/from-the-reask"
-    store.set_phase(job.id, "P6", {"new": [kept]})
-    beats = tmp_path / "beats.json"
-    _fact_list(tmp_path, [{"beat_id": kept, "review": {"held": False}}])
-    store.set_phase(job.id, "P7", {"beats_path": str(beats), "written": 1})
-
-    text = ingest_job.summary(store.get(job.id), tmp_path / "x.jsonl")
-
-    assert "stories: produced=2 written=1 (held=0) folded=0 left_out=1 by_rule: claim_check=1" in (
-        text
-    ), text
-    assert "  left out [claim_check] the-famous-dollhouse-upstairs: every claim" in text
 
 
 class _PricedInner:
@@ -897,6 +788,23 @@ def test_the_ceiling_also_refuses_a_new_batch():
     assert inner.calls == 2
 
 
+def test_web_searches_are_metered_in_full_beside_the_tokens():
+    """A look-up's searches are billed per search, with no Batch discount."""
+    inner = _PricedInner()
+    inner.roles = {"narration_judge": "claude-opus-5-5"}
+    searched = llm.Completion(
+        text="{}", model_id="claude-opus-5-5", stop_reason="end_turn",
+        usage=llm.Usage(0, 0, 0, 0, True, "b", None, web_searches=7),
+    )
+    inner.complete_batch = lambda role, prompts, schema, *, phase, max_tokens: {
+        cid: searched for cid, _p in prompts
+    }
+    meter = ingest_job._CountingClient(inner)
+    meter.complete_batch("narration_judge", [("a", "p")], None, phase="TODAY", max_tokens=10)
+    assert meter.usd == pytest.approx(7 * llm.WEB_SEARCH_USD)
+    assert meter.searches == 7
+
+
 def test_a_job_that_hits_its_ceiling_ends_in_error_and_spends_nothing_more(
     tmp_path, monkeypatch, capsys
 ):
@@ -915,7 +823,7 @@ def test_a_job_that_hits_its_ceiling_ends_in_error_and_spends_nothing_more(
 
 def test_a_job_stopped_by_its_ceiling_resumes_and_commits(tmp_path, monkeypatch, capsys):
     """The ceiling is a pause, not a loss: the stopped job's directory is kept, and
-    `--resume <job>` (with a higher ceiling, or none) carries it to `committed`."""
+    `--resume <job>` (with a higher ceiling, or none) carries it to the end."""
     ws = _mock_env(tmp_path, monkeypatch)
     assert ingest_job.main([*ws["argv"], "--yes", "--max-usd", "0"]) == 1
     capsys.readouterr()
@@ -927,7 +835,7 @@ def test_a_job_stopped_by_its_ceiling_resumes_and_commits(tmp_path, monkeypatch,
 
     out = capsys.readouterr().out
     assert rc == 0, out
-    assert "summary: status=committed" in out
+    assert "summary: status=facts_ready" in out
 
 
 def test_ingest_job_gives_a_sync_call_time_for_a_full_length_p2_answer():
@@ -948,3 +856,33 @@ def test_ingest_job_gives_a_sync_call_time_for_a_full_length_p2_answer():
     default = re.search(rf"^{found.group(1)}\s*\?=\s*(\d+)\s*$", makefile, re.M)
     assert default, f"{found.group(1)} has no ?= default"
     assert int(default.group(1)) >= group.P2_MAX_TOKENS / 50
+
+
+def test_the_ceiling_counts_what_earlier_runs_of_the_job_spent(tmp_path):
+    """A resume that counted from zero would let a job spend its ceiling over again."""
+    store = ingest_job._PrintingStore(tmp_path / "jobs")
+    store.set_spent("job-1", 1.5)
+    meter = ingest_job._CountingClient(llm.MockClient(lambda _k, _p: None), max_usd=1.5,
+                                       already=store.spent("job-1"))
+    with pytest.raises(ingest_job.SpendCeilingReached, match=r"\$1.50 metered"):
+        meter.complete("author", "p", {}, phase="P4", max_tokens=10)
+    assert store.spent("another job") == 0.0
+
+
+def test_cached_input_is_metered_at_its_own_rates():
+    """A look-up re-reads its earlier steps from the cache; the meter prices those
+    tokens as the provider bills them, not at the full input price."""
+    inner = _PricedInner()
+    inner.roles = {"narration_judge": "claude-opus-5-5"}
+    cached = llm.Completion(
+        text="{}", model_id="claude-opus-5-5", stop_reason="end_turn",
+        usage=llm.Usage(1_000, 0, 20_000, 300_000, True, "b", None),
+    )
+    inner.complete_batch = lambda role, prompts, schema, *, phase, max_tokens: {
+        cid: cached for cid, _p in prompts
+    }
+    meter = ingest_job._CountingClient(inner)
+    meter.complete_batch("narration_judge", [("a", "p")], None, phase="TODAY", max_tokens=10)
+    expected = llm.input_usd("claude-opus-5-5", 1_000, written=20_000, read=300_000)
+    assert meter.usd == pytest.approx(expected * llm.BATCH_DISCOUNT)
+    assert meter.tokens["input"] == 321_000

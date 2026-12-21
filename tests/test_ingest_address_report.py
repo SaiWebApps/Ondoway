@@ -105,9 +105,16 @@ def test_a_sentence_is_flagged_only_for_an_address_an_address_only_claim_gives()
         "The museum stands at 1071 Fifth Avenue, at East 89th Street.",
         "In 1939 he opened a temporary museum on 54th Street.",
     ]
-    flagged = gates.place_address_sentences(told, claims)
+    flagged = gates.place_address_sentences(told, claims, "Solomon R. Guggenheim Museum")
     assert [sentence for sentence, _reason in flagged] == [told[1]]
     assert "street address" in flagged[0][1]
-    # The judgment line P5 sees ("(Also called: ...)") does not hide the claim.
-    assert gates.place_address_sentences(told, [ADDRESS_ONLY[0] + " (Also called: grand)"])
-    assert gates.place_address_sentences(told, list(STORY_CLAIMS)) == []
+    assert gates.place_address_sentences(
+        told, list(STORY_CLAIMS), "Solomon R. Guggenheim Museum"
+    ) == []
+
+
+def test_a_building_in_a_story_about_a_whole_neighbourhood_keeps_its_address():
+    claims = ["The Scribner House stands at 9 East 66th Street."]
+    told = ["The Scribner House stands at 9 East 66th Street."]
+    assert gates.place_address_sentences(told, claims, "Upper East Side") == []
+    assert gates.place_address_sentences(told, claims, "Scribner House")

@@ -4,11 +4,9 @@ For every beat: the longest run its narration shares with any of its claims'
 sources — the chunks its claims cite, or their spans where a chunk is missing
 (a cited span can stop mid-sentence) — outside attributed quotation, whether
 that whole run is a proper
-name, how many ordinary words it carries beside names (a run with no more than
-`model.NAME_RUN_ORDINARY_WORDS_MAX`, and no longer than
-`model.NAME_RUN_WORDS_MAX` words, is exempt — owner rulings 2026-09-13 and
-2026-10-11), and how many beats the narration gate would refuse at `--run`
-words with and without the exemption.
+name, how many ordinary words it carries beside names (names are invisible to
+the copying count, `model.lift_run`), and how many beats the narration gate
+would refuse at `--run` words with and without that rule.
 The judge measured job 1's twenty beats by hand — ten of twenty at six words,
 mostly names and titles; this reproduces that number on any file.
 
