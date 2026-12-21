@@ -134,6 +134,9 @@ def test_the_checker_holds_one_page_claims_to_two_sources_and_looks_for_disagree
     for rule in prompts.SOURCE_RULES:
         assert rule in rendered
     assert "the place's own website or a public record, or two separate sources" not in rendered
+    # The book cannot be one of the two: a guidebook's "first" is the claim being checked.
+    first = next(rule for rule in prompts.SOURCE_RULES if "the first" in rule)
+    assert "not counting the book" in first and "book's own claim included" not in first
 
 
 def test_a_disputed_fact_is_told_one_way_from_look_up_to_writer_to_checker():

@@ -1137,3 +1137,23 @@ Method: the cited pages for each wrong sentence were downloaded and searched.
   the Met's site) are different ways of counting, but were labelled "changed", as if the
   collection shrank. (The Met's pages could not be fetched to confirm their wording.)
 - Ruled out: details told from memory with no page behind them.
+
+## The six flagged stories redone under the new source rules (2026-12-20)
+
+Cost $1.17; the Harlem test in all **$18.14** of the $20 approved. Two fresh blind readers compared
+old and new:
+
+| | Reader 1 | Reader 2 |
+|---|---|---|
+| New preferred | 4 of 6 | 5 of 6 |
+| New seriously wrong | 1 (Studio Museum "first") | 1 (the same) |
+| Old seriously wrong | 4 | 3 |
+| New talks of sources | 1 (Payton's two origin stories) | 0 |
+
+Fixed: Michael Jackson's age, the "majority by 1910", the Cloisters count. Gladys Knight as an
+Amateur Night winner now rests on the Apollo and a news report, and both readers accepted it.
+
+Left: the Studio Museum "first". The engine let the book count as one of the two sources a "first"
+needs, which the owner's rule does not; corrected so the two must be online, not counting the book.
+Payton's two origin stories are a legend told the way the Dec 14 rule allows ("he liked to tell
+how"); one reader heard it as talk of sources, the other as narrative.

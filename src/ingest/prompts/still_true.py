@@ -25,7 +25,7 @@ SOURCE_RULES: tuple[str, ...] = (
     "\"the majority\") needs two separate sources that agree. With only one, leave it out "
     "and keep the sentence as simple as the book had it.",
     "A claim that something was the first, the only, the largest, the oldest or the biggest "
-    "needs two separate sources that agree, the book's own claim included. With only one, "
+    "needs two separate sources online that agree, not counting the book. With fewer, "
     "leave the claim out and keep the rest of the fact.",
     "A place's own website settles facts about the place itself (when it opened, what it "
     "holds, its address). For what people achieved there (who won, who started out there), "
