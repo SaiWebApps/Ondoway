@@ -1084,3 +1084,56 @@ where there was one. This is the after-launch sample practised once.
   rewrites only the stories whose telling changed.
 - **Edited story:** a story someone changed by hand after the engine wrote it. Any run that would
   rebuild its place stops and names it.
+
+## Harlem: free estimates (2026-12-20)
+
+| Step | Engine's projection (every re-ask) | Expected (re-asks at measured rates) |
+|---|---|---|
+| Frommer's Harlem facts (2,690 words, about 62 facts) | $3.69 | $0.87 |
+| National Geographic Harlem facts (2,724 words) | $3.97 | $0.94 |
+| Frommer's stories (about 20 stories) | printed after its facts exist; about $4–5 judged from the last runs | |
+| National Geographic added (about 20 new stories, plus shared places) | printed after its facts exist; about $5–6 | |
+
+Proposed ceiling for the whole test: **$20**. Each step stops itself at its own printed estimate;
+if the story-step estimates, once printed, would take the total past $20, the run stops and
+asks.
+
+## Harlem result (2026-12-20)
+
+Cost **$16.97** of the $20 approved: facts $2.43; Frommer's stories $8.40 under the clashing
+disputed rule, then $1.03 redone under the fix (`a108b78`); National Geographic added $5.11.
+
+| Pass mark | Result |
+|---|---|
+| Untouched stays untouched | **Met.** 20 of 20 book-one stories at places book two does not touch are byte-for-byte the same |
+| No fact checked twice | **Met.** 113 facts looked up when book two was added; none had been looked up for book one |
+| Unchanged stories kept | **Met.** 6 of 9 book-one stories at rebuilt places kept as they were; 2 rewritten because their facts changed; 1 joined others |
+| Told once | **Met.** 6 facts matched across books; no fact told twice at one place; 0 near-repeats at places within 800 m |
+| Never lie | **Missed.** Serious errors in 4 of 33 stories (Amateur Night: Michael Jackson was 8, not 9, and Gladys Knight did not win there; a Black majority north of 130th Street "by 1910"; the Studio Museum as "the first" Black art museum; the Cloisters collection told as shrinking from 3,000 to 2,000). Every one is in the online check's own sentence to tell; the writer told it faithfully |
+| No talk of sources | **Missed.** 3 stories (Payton's two origin stories, the Cloisters count, the Cloisters Cross) set accounts side by side |
+| Cost | **Met.** $16.97 |
+
+One lost fact: the two books agree that the Apollo opened as a burlesque house, but the matcher
+called them a disagreement, so the fact plays nowhere and waits for a person.
+
+Readers' answers: `data-ingest/sandboxes/harlem-add-book/check/`. Stop rule: root cause first
+(free), nothing more built or run until the owner decides.
+
+## Why the online check told wrong facts (root cause, 2026-12-20, $0)
+
+Method: the cited pages for each wrong sentence were downloaded and searched.
+
+- **It did not make them up.** Four of the five wrong details are written in the pages it cited:
+  the Apollo's own history page lists Gladys Knight among "Amateur Night winners";
+  encyclopedia.com says "nine-year-old Michael"; Humanities Texas says that by 1910 Black
+  residents "had become the majority group on the west side of Harlem north of 130th Street";
+  Time Out says the Studio Museum "was the first Black fine arts museum in the country".
+- **The rules let one page carry a fact.** Keeping a book's fact needs one agreeing page, and a
+  place's own website is enough to change one. New details the check adds to a telling (an age,
+  a winner, "the majority") get the one-page bar, not the two-source bar for a change. The check
+  looks for a page that agrees and stops; it does not look for one that disagrees. The readers,
+  searching afresh, found the pages that disagree.
+- **One is a reasoning slip:** the Cloisters' two counts (3,000 in the guidebook, about 2,000 on
+  the Met's site) are different ways of counting, but were labelled "changed", as if the
+  collection shrank. (The Met's pages could not be fetched to confirm their wording.)
+- Ruled out: details told from memory with no page behind them.

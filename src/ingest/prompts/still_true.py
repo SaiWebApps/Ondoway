@@ -18,6 +18,26 @@ from collections.abc import Sequence
 
 from src.ingest.prompts.narrate import DISPUTED_TELLING, SOURCE_TALK
 
+#: The bars that keep one wrong page from carrying a fact into a story: guidebooks and even a
+#: place's own site repeat errors, so a page that agrees is not enough on its own for these.
+SOURCE_RULES: tuple[str, ...] = (
+    "A detail you add that the book does not give (an age, a date, a winner, a number, "
+    "\"the majority\") needs two separate sources that agree. With only one, leave it out "
+    "and keep the sentence as simple as the book had it.",
+    "A claim that something was the first, the only, the largest, the oldest or the biggest "
+    "needs two separate sources that agree, the book's own claim included. With only one, "
+    "leave the claim out and keep the rest of the fact.",
+    "A place's own website settles facts about the place itself (when it opened, what it "
+    "holds, its address). For what people achieved there (who won, who started out there), "
+    "it counts as one source, not two.",
+    "When sources give different numbers because they count differently (a collection "
+    "counted by works or by objects, by one century range or another), the fact is "
+    "\"disputed\", not \"changed\": \"changed\" needs a source saying the thing itself "
+    "changed.",
+    "Before you keep any detail, search once for a page that disagrees, not only for one "
+    "that agrees. When a reliable page disagrees, the detail is disputed or left out.",
+)
+
 #: How a looked-up fact may be told; `left_out` when it may not be told at all.
 LOOK_UP_LABELS: tuple[str, ...] = (
     "fact", "changed", "legend", "fiction", "disputed", "left_out",
@@ -33,9 +53,11 @@ LOOK_UP_PROMPT = (
     "history that nothing online mentions (who built a house, and when) may still be kept "
     "in the book's words. A fact about the present (who lives or works there, what is shown, "
     "what is open) never may.\n"
-    "- To change what the book says, you need the place's own website or a public record, or "
-    "two separate sources that agree. Pages that copy each other count as one; many copy "
-    "Wikipedia. Without that, tell only what the book and your sources agree on.\n\n"
+    "- To change what the book says, you need a public record, the place's own website for a "
+    "fact about the place itself, or two separate sources that agree. Pages that copy each "
+    "other count as one; many copy Wikipedia. Without that, tell only what the book and your "
+    "sources agree on.\n"
+    + "".join(f"- {rule}\n" for rule in SOURCE_RULES) + "\n"
     "Labels:\n"
     '- "fact": settled and sourced. Told plainly.\n'
     '- "changed": true once, different now. Tell it with its time ("until 2020", "in 1981 '

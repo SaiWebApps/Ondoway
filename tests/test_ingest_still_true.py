@@ -124,6 +124,18 @@ def test_the_labels_offered_are_the_labels_a_fact_can_carry():
     assert offered == (*typing.get_args(judge_claims.FactLabel), "left_out")
 
 
+def test_the_checker_holds_one_page_claims_to_two_sources_and_looks_for_disagreement():
+    # One wrong page must not carry a fact into a story: a detail the check adds, a "first"
+    # claim, or a famous person's achievement on a place's own site needs two separate
+    # sources; differing counts are disputed, not changed; and the check looks for a page
+    # that disagrees before it keeps a detail.
+    rendered = prompts.render_look_up("The Hall", "A Hall of Firsts", "15 December 2026", [])
+    assert len(prompts.SOURCE_RULES) == 5
+    for rule in prompts.SOURCE_RULES:
+        assert rule in rendered
+    assert "the place's own website or a public record, or two separate sources" not in rendered
+
+
 def test_a_disputed_fact_is_told_one_way_from_look_up_to_writer_to_checker():
     # One rule for telling a fact sources disagree on, heard once: a range or a figure every
     # source agrees with, never talk of the sources, never one view alone.

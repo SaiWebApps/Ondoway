@@ -71,6 +71,7 @@ from src.ingest.prompts.narrate import (
 from src.ingest.prompts.still_true import (
     LOOK_UP_LABELS,
     LOOK_UP_PROMPT,
+    SOURCE_RULES,
     render_look_up,
 )
 
@@ -107,6 +108,7 @@ __all__ = [
     "RESTATE_PROMPT",
     "REWORD_PROMPT",
     "REWORD_SCHEMA",
+    "SOURCE_RULES",
     "SOURCE_TALK",
     "TIE_BREAK",
     "TieBreakMissing",

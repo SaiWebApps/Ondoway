@@ -71,6 +71,19 @@ of them play on the day.
 
 4. **Left out:** a fact nothing can confirm, or one only the engine's memory doubts. A story never
    says "opinion is divided" unless real sources disagree.
+5. **Amended 2026-12-20, after the Harlem test** (wrong facts came from single wrong pages,
+   the Apollo's own site among them):
+   - A detail the look-up adds that the book does not give (an age, a winner, "the majority")
+     needs two separate sources. With one, it is left out.
+   - A "first", "only", "largest" or "oldest" claim needs two separate sources, the book's own
+     claim included.
+   - A place's own website settles facts about the place itself (dates, what it holds, its
+     address). For what people achieved there, it is one source, not two.
+   - Sources counting differently make a fact "disputed", not "changed"; "changed" needs a source
+     saying the thing itself changed.
+   - Before keeping a detail, the look-up searches once for a page that disagrees.
+   - Disputed facts are told as the look-up says them, with no talk of sources; the writer and
+     the story check keep that telling and flag only a sentence that narrows it.
 
 Evidence: in the free trial, 145 facts were looked up with 80 searches and 47 web pages. 99 held,
 34 were out of date, wrong or a legend, 9 could not be settled, and 3 were worth dropping. 2 of
